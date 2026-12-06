@@ -6,7 +6,13 @@ import lombok.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "email_logs")
+@Table(
+        name = "email_logs",
+        indexes = {
+                @Index(name = "idx_email_logs_sent_at", columnList = "sent_at"),
+                @Index(name = "idx_email_logs_recipient_occasion_sent", columnList = "recipient_email, occasion, sent_at")
+        }
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

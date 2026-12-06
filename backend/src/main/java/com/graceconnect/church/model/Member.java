@@ -7,7 +7,14 @@ import lombok.*;
 import java.time.LocalDate;
 
 @Entity
-@Table(name = "members")
+@Table(
+        name = "members",
+        indexes = {
+                @Index(name = "idx_members_family_id", columnList = "family_id"),
+                @Index(name = "idx_members_dob", columnList = "dob"),
+                @Index(name = "idx_members_marriage_date", columnList = "marriage_date")
+        }
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
