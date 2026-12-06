@@ -11,6 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -25,6 +26,7 @@ public class FamilyController {
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_VIEW')")
     @Operation(summary = "Get, Search & Paginate Families list", description = "Fetches list of registered family households. Supports optional text search query, page indexing, capacity limits, and custom sort sorting directions.")
     public ResponseEntity<ApiResponse<Page<FamilyDto>>> getFamilies(
             @RequestParam(required = false) String search,
@@ -41,6 +43,7 @@ public class FamilyController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_VIEW')")
     @Operation(summary = "Get detailed family profile", description = "Retrieves complete attributes of a specific family, along with flat details of all members linked to the household.")
     public ResponseEntity<ApiResponse<FamilyDto>> getFamilyById(@PathVariable Long id) {
         FamilyDto result = familyService.getFamilyById(id);
@@ -48,6 +51,7 @@ public class FamilyController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_MANAGE')")
     @Operation(summary = "Create a new family household record", description = "Registers a new family household unit inside the system directory.")
     public ResponseEntity<ApiResponse<FamilyDto>> createFamily(@Valid @RequestBody FamilyDto dto) {
         FamilyDto result = familyService.createFamily(dto);
@@ -55,6 +59,7 @@ public class FamilyController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_MANAGE')")
     @Operation(summary = "Update family household details", description = "Modifies active properties of an existing family household profile.")
     public ResponseEntity<ApiResponse<FamilyDto>> updateFamily(@PathVariable Long id, @Valid @RequestBody FamilyDto dto) {
         FamilyDto result = familyService.updateFamily(id, dto);
@@ -62,6 +67,7 @@ public class FamilyController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('RECORDS_DELETE')")
     @Operation(summary = "Delete family household from directory", description = "Deletes family entry and cleans up associated database records.")
     public ResponseEntity<ApiResponse<Void>> deleteFamily(@PathVariable Long id) {
         familyService.deleteFamily(id);

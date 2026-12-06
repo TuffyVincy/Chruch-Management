@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -24,7 +25,8 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    @Operation(summary = "Register a new administrative user", description = "Creates a new User account with standard roles (ADMIN, PASTOR, STAFF) and encrypts the password with BCrypt.")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Register a new administrative user", description = "Creates a new User account with standard roles (ADMIN, PASTOR, TREASURER, STAFF, VIEWER) and encrypts the password with BCrypt.")
     public ResponseEntity<ApiResponse<User>> register(@Valid @RequestBody RegisterRequest request) {
         User user = authService.register(request);
         return ResponseEntity.ok(ApiResponse.success("User registered successfully", user));

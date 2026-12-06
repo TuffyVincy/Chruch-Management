@@ -1,6 +1,7 @@
 package com.graceconnect.church.service;
 
 import com.graceconnect.church.config.JwtUtil;
+import com.graceconnect.church.config.PermissionConstants;
 import com.graceconnect.church.dto.JwtResponse;
 import com.graceconnect.church.dto.LoginRequest;
 import com.graceconnect.church.dto.RegisterRequest;
@@ -9,12 +10,16 @@ import com.graceconnect.church.model.User;
 import com.graceconnect.church.repository.ActivityLogRepository;
 import com.graceconnect.church.repository.UserRepository;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Locale;
 
 @Service
 public class AuthService {
@@ -34,15 +39,18 @@ public class AuthService {
     private final JwtUtil jwtUtil;
     private final AuthenticationManager authenticationManager;
     private final ActivityLogRepository activityLogRepository;
+    private final UserAuthCacheService userAuthCacheService;
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder,
                        JwtUtil jwtUtil, AuthenticationManager authenticationManager,
-                       ActivityLogRepository activityLogRepository) {
+                       ActivityLogRepository activityLogRepository,
+                       UserAuthCacheService userAuthCacheService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
         this.authenticationManager = authenticationManager;
         this.activityLogRepository = activityLogRepository;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     private void checkLockout(String email) {
@@ -79,18 +87,28 @@ public class AuthService {
 
     @Transactional
     public User register(RegisterRequest request) {
-        if (userRepository.existsByEmail(request.getEmail())) {
+        String email = request.getEmail().trim().toLowerCase(Locale.ROOT);
+        if (userRepository.existsByEmailIgnoreCase(email)) {
             throw new IllegalArgumentException("Email is already registered!");
         }
 
+        String role = PermissionConstants.normalizeRole(request.getRole());
+        String serializedPermissions = PermissionConstants.serializePermissions(
+                role,
+                PermissionConstants.getDefaultPermissionsForRole(role)
+        );
+
         User user = User.builder()
-                .email(request.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
-                .fullName(request.getFullName())
-                .role(request.getRole().toUpperCase())
+                .fullName(request.getFullName().trim())
+                .role(role)
+                .permissions(serializedPermissions)
+                .active(true)
                 .build();
 
         User savedUser = userRepository.save(user);
+        userAuthCacheService.evict(savedUser.getEmail());
 
         // Audit Log
         activityLogRepository.save(ActivityLog.builder()
@@ -111,21 +129,29 @@ public class AuthService {
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(email, request.getPassword())
             );
-        } catch (org.springframework.security.core.AuthenticationException e) {
+        } catch (DisabledException e) {
+            throw e;
+        } catch (AuthenticationException e) {
             recordFailedAttempt(email);
             throw e;
         }
 
         resetFailedAttempts(email);
 
-        User user = userRepository.findByEmail(email)
+        User user = userRepository.findByEmailIgnoreCase(email)
                 .orElseThrow(() -> new IllegalArgumentException("User details not found!"));
 
-        String token = jwtUtil.generateToken(user.getEmail(), user.getRole());
+        if (Boolean.FALSE.equals(user.getActive())) {
+            throw new DisabledException("Your account has been deactivated. Please contact an administrator.");
+        }
+
+        String role = PermissionConstants.normalizeRole(user.getRole());
+        List<String> permissions = PermissionConstants.resolveEffectivePermissions(role, user.getPermissions());
+        String token = jwtUtil.generateToken(user.getEmail(), role, permissions);
 
         // Audit Log
         activityLogRepository.save(ActivityLog.builder()
-                .action("User login successful: " + user.getFullName() + " (" + user.getRole() + ")")
+                .action("User login successful: " + user.getFullName() + " (" + role + ")")
                 .module("Security")
                 .performedBy(user.getFullName())
                 .timestamp(LocalDateTime.now())
@@ -134,8 +160,9 @@ public class AuthService {
         return JwtResponse.builder()
                 .token(token)
                 .email(user.getEmail())
-                .role(user.getRole())
+                .role(role)
                 .fullName(user.getFullName())
+                .permissions(permissions)
                 .build();
     }
 }

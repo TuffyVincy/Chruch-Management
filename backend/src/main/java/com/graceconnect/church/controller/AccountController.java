@@ -11,6 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -25,6 +26,7 @@ public class AccountController {
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('ACCOUNTS_VIEW')")
     @Operation(summary = "Get & Paginate Financial Ledger transactions", description = "Fetches general income and expense records. Supports optional filtering by transaction type.")
     public ResponseEntity<ApiResponse<Page<Account>>> getTransactions(
             @RequestParam(required = false) String type,
@@ -41,6 +43,7 @@ public class AccountController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('ACCOUNTS_VIEW')")
     @Operation(summary = "Get transaction details", description = "Retrieves parameters of a single financial ledger record.")
     public ResponseEntity<ApiResponse<Account>> getTransactionById(@PathVariable Long id) {
         Account result = accountService.getTransactionById(id);
@@ -48,6 +51,7 @@ public class AccountController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('ACCOUNTS_MANAGE')")
     @Operation(summary = "Record a new ledger transaction", description = "Inserts a new transaction log representing a parish offering income or building/operating expense.")
     public ResponseEntity<ApiResponse<Account>> createTransaction(@Valid @RequestBody Account transaction) {
         Account result = accountService.createTransaction(transaction);
@@ -55,6 +59,7 @@ public class AccountController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('ACCOUNTS_MANAGE')")
     @Operation(summary = "Update transaction record", description = "Modifies active properties of a previously logged ledger transaction.")
     public ResponseEntity<ApiResponse<Account>> updateTransaction(@PathVariable Long id, @Valid @RequestBody Account transactionDetails) {
         Account result = accountService.updateTransaction(id, transactionDetails);
@@ -62,6 +67,7 @@ public class AccountController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('RECORDS_DELETE')")
     @Operation(summary = "Delete transaction from ledger", description = "Completely purges a transaction entry from database records.")
     public ResponseEntity<ApiResponse<Void>> deleteTransaction(@PathVariable Long id) {
         accountService.deleteTransaction(id);

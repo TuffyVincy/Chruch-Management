@@ -11,6 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -25,6 +26,7 @@ public class MemberController {
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_VIEW')")
     @Operation(summary = "Get, Search & Paginate Members roster", description = "Fetches list of registered congregation members. Supports optional text search query, page indexing, capacity limits, and custom sorting.")
     public ResponseEntity<ApiResponse<Page<MemberDto>>> getMembers(
             @RequestParam(required = false) String search,
@@ -41,6 +43,7 @@ public class MemberController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_VIEW')")
     @Operation(summary = "Get member detail profile", description = "Retrieves active fields of a single congregation member profile.")
     public ResponseEntity<ApiResponse<MemberDto>> getMemberById(@PathVariable Long id) {
         MemberDto result = memberService.getMemberById(id);
@@ -48,6 +51,7 @@ public class MemberController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_MANAGE')")
     @Operation(summary = "Register a new member on the roster", description = "Adds a new individual member under a specific family household reference.")
     public ResponseEntity<ApiResponse<MemberDto>> createMember(@Valid @RequestBody MemberDto dto) {
         MemberDto result = memberService.createMember(dto);
@@ -55,6 +59,7 @@ public class MemberController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('FAMILIES_MANAGE')")
     @Operation(summary = "Update member profile details", description = "Modifies parameters of an existing member profile, including shifting family associations.")
     public ResponseEntity<ApiResponse<MemberDto>> updateMember(@PathVariable Long id, @Valid @RequestBody MemberDto dto) {
         MemberDto result = memberService.updateMember(id, dto);
@@ -62,6 +67,7 @@ public class MemberController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('RECORDS_DELETE')")
     @Operation(summary = "Remove member from active roster", description = "Removes member profile entry completely from database rosters.")
     public ResponseEntity<ApiResponse<Void>> deleteMember(@PathVariable Long id) {
         memberService.deleteMember(id);

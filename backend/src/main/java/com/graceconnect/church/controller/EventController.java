@@ -12,6 +12,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
@@ -29,6 +30,7 @@ public class EventController {
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_VIEW')")
     @Operation(summary = "Get & Paginate Event list", description = "Retrieves calendar items. Supports category-based filtering, sorting, and pagination.")
     public ResponseEntity<ApiResponse<Page<Event>>> getEvents(
             @RequestParam(required = false) String category,
@@ -45,6 +47,7 @@ public class EventController {
     }
 
     @GetMapping("/calendar")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_VIEW')")
     @Operation(summary = "Get calendar items in date range", description = "Queries scheduled services and functions between a start and end date boundary for calendar displays.")
     public ResponseEntity<ApiResponse<List<Event>>> getEventsBetween(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate start,
@@ -55,6 +58,7 @@ public class EventController {
     }
 
     @GetMapping("/upcoming")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_VIEW')")
     @Operation(summary = "Get all upcoming events", description = "Retrieves chronological list of events scheduled starting from current local date.")
     public ResponseEntity<ApiResponse<List<Event>>> getUpcomingEvents() {
         List<Event> result = eventService.getUpcomingEvents();
@@ -62,6 +66,7 @@ public class EventController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_VIEW')")
     @Operation(summary = "Get scheduled event details", description = "Retrieves parameters of a single scheduled event profile.")
     public ResponseEntity<ApiResponse<Event>> getEventById(@PathVariable Long id) {
         Event result = eventService.getEventById(id);
@@ -69,6 +74,7 @@ public class EventController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_MANAGE')")
     @Operation(summary = "Schedule a new event on calendar", description = "Locks a new event item inside the central community calendar system.")
     public ResponseEntity<ApiResponse<Event>> createEvent(@Valid @RequestBody Event event) {
         Event result = eventService.createEvent(event);
@@ -76,6 +82,7 @@ public class EventController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('EVENTS_MANAGE')")
     @Operation(summary = "Update scheduled event properties", description = "Modifies times, locations, and descriptions of an active event schedule.")
     public ResponseEntity<ApiResponse<Event>> updateEvent(@PathVariable Long id, @Valid @RequestBody Event eventDetails) {
         Event result = eventService.updateEvent(id, eventDetails);
@@ -83,6 +90,7 @@ public class EventController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('RECORDS_DELETE')")
     @Operation(summary = "Remove scheduled event from calendar", description = "Deletes and cleans up event locks from calendar registries.")
     public ResponseEntity<ApiResponse<Void>> deleteEvent(@PathVariable Long id) {
         eventService.deleteEvent(id);
