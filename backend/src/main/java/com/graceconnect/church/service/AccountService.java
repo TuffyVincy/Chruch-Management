@@ -5,6 +5,7 @@ import com.graceconnect.church.model.Account;
 import com.graceconnect.church.model.ActivityLog;
 import com.graceconnect.church.repository.AccountRepository;
 import com.graceconnect.church.repository.ActivityLogRepository;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -44,6 +45,7 @@ public class AccountService {
                 .orElseThrow(() -> new ResourceNotFoundException("Transaction record not found with ID: " + id));
     }
 
+    @CacheEvict(value = "dashboardSummary", allEntries = true)
     @Transactional
     public Account createTransaction(Account transaction) {
         transaction.setType(transaction.getType().toUpperCase());
@@ -67,6 +69,7 @@ public class AccountService {
         return saved;
     }
 
+    @CacheEvict(value = "dashboardSummary", allEntries = true)
     @Transactional
     public Account updateTransaction(Long id, Account transactionDetails) {
         Account t = accountRepository.findById(id)
@@ -92,6 +95,7 @@ public class AccountService {
         return saved;
     }
 
+    @CacheEvict(value = "dashboardSummary", allEntries = true)
     @Transactional
     public void deleteTransaction(Long id) {
         Account t = accountRepository.findById(id)

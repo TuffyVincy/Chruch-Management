@@ -5,6 +5,8 @@ import com.graceconnect.church.model.ActivityLog;
 import com.graceconnect.church.model.Event;
 import com.graceconnect.church.repository.ActivityLogRepository;
 import com.graceconnect.church.repository.EventRepository;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -44,6 +46,7 @@ public class EventService {
         return eventRepository.findByDateBetween(start, end);
     }
 
+    @Cacheable(value = "upcomingEvents", key = "T(java.time.LocalDate).now().toString()")
     @Transactional(readOnly = true)
     public List<Event> getUpcomingEvents() {
         return eventRepository.findByDateGreaterThanEqualOrderByDateAsc(LocalDate.now());
@@ -55,6 +58,7 @@ public class EventService {
                 .orElseThrow(() -> new ResourceNotFoundException("Scheduled event not found with ID: " + id));
     }
 
+    @CacheEvict(value = {"dashboardSummary", "upcomingEvents"}, allEntries = true)
     @Transactional
     public Event createEvent(Event event) {
         Event saved = eventRepository.save(event);
@@ -70,6 +74,7 @@ public class EventService {
         return saved;
     }
 
+    @CacheEvict(value = {"dashboardSummary", "upcomingEvents"}, allEntries = true)
     @Transactional
     public Event updateEvent(Long id, Event eventDetails) {
         Event event = eventRepository.findById(id)
@@ -94,6 +99,7 @@ public class EventService {
         return saved;
     }
 
+    @CacheEvict(value = {"dashboardSummary", "upcomingEvents"}, allEntries = true)
     @Transactional
     public void deleteEvent(Long id) {
         Event event = eventRepository.findById(id)

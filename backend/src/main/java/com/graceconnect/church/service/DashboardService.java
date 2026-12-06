@@ -3,6 +3,7 @@ package com.graceconnect.church.service;
 import com.graceconnect.church.dto.DashboardSummary;
 import com.graceconnect.church.model.ActivityLog;
 import com.graceconnect.church.repository.*;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +32,7 @@ public class DashboardService {
         this.activityLogRepository = activityLogRepository;
     }
 
+    @Cacheable(value = "dashboardSummary", key = "T(java.time.LocalDate).now().toString()")
     @Transactional(readOnly = true)
     public DashboardSummary getSummary() {
         long totalFamilies = familyRepository.count();

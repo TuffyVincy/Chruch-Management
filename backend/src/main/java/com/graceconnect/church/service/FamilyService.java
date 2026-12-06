@@ -9,6 +9,7 @@ import com.graceconnect.church.model.Member;
 import com.graceconnect.church.repository.ActivityLogRepository;
 import com.graceconnect.church.repository.FamilyRepository;
 import com.graceconnect.church.repository.MemberRepository;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.Authentication;
@@ -110,6 +111,7 @@ public class FamilyService {
         return convertToDto(family);
     }
 
+    @CacheEvict(value = {"dashboardSummary", "celebrationsToday"}, allEntries = true)
     @Transactional
     public FamilyDto createFamily(FamilyDto dto) {
         Family family = Family.builder()
@@ -133,6 +135,7 @@ public class FamilyService {
         return convertToDto(saved);
     }
 
+    @CacheEvict(value = {"dashboardSummary", "celebrationsToday"}, allEntries = true)
     @Transactional
     public FamilyDto updateFamily(Long id, FamilyDto dto) {
         Family family = familyRepository.findWithMembersById(id)
@@ -159,6 +162,7 @@ public class FamilyService {
         return convertToDto(saved);
     }
 
+    @CacheEvict(value = {"dashboardSummary", "celebrationsToday"}, allEntries = true)
     @Transactional
     public void deleteFamily(Long id) {
         Family family = familyRepository.findById(id)

@@ -14,6 +14,8 @@ import com.graceconnect.church.repository.MemberRepository;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -114,7 +116,7 @@ public class EmailService {
         this.defaultMailSender = defaultMailSender;
     }
 
-    public EmailSetting getSettings() {
+    private EmailSetting loadOrCreateSettings() {
         return emailSettingRepository.findFirstByOrderByIdAsc()
                 .orElseGet(() -> emailSettingRepository.save(
                         EmailSetting.builder()
@@ -128,9 +130,15 @@ public class EmailService {
                 ));
     }
 
+    @Cacheable(value = "emailSettings", key = "'default'")
+    public EmailSetting getSettings() {
+        return loadOrCreateSettings();
+    }
+
+    @CacheEvict(value = {"emailSettings", "celebrationsToday"}, allEntries = true)
     @Transactional
     public EmailSetting saveSettings(EmailSetting updated) {
-        EmailSetting current = getSettings();
+        EmailSetting current = loadOrCreateSettings();
         if (updated.getSmtpHost() != null) current.setSmtpHost(updated.getSmtpHost().trim());
         if (updated.getSmtpPort() != null) current.setSmtpPort(updated.getSmtpPort());
         if (updated.getSmtpUsername() != null) current.setSmtpUsername(updated.getSmtpUsername().trim());
@@ -152,12 +160,13 @@ public class EmailService {
     /**
      * Retrieves members celebrating today with their personalized scripture and email delivery status.
      */
+    @Cacheable(value = "celebrationsToday", key = "T(java.time.LocalDate).now().toString()")
     @Transactional(readOnly = true)
     public List<CelebrationItemDto> getCelebrationsForToday() {
         LocalDate today = LocalDate.now();
         int month = today.getMonthValue();
         int day = today.getDayOfMonth();
-        EmailSetting settings = getSettings();
+        EmailSetting settings = loadOrCreateSettings();
         String pastorSig = settings.getPastorSignature() != null ? settings.getPastorSignature() : "Pastor & GraceConnect Church Family";
 
         LocalDateTime startOfDay = today.atStartOfDay();
@@ -252,7 +261,7 @@ public class EmailService {
      */
     @Scheduled(cron = "${graceconnect.email.cron:0 0 8 * * ?}")
     public void runDailyScheduledEmailWishes() {
-        EmailSetting settings = getSettings();
+        EmailSetting settings = loadOrCreateSettings();
         if (Boolean.TRUE.equals(settings.getAutoSendDaily())) {
             log.info("Executing daily automated email birthday & anniversary blessings dispatch at 8:00 AM...");
             autoDispatchToday("SYSTEM_SCHEDULER");
@@ -264,10 +273,11 @@ public class EmailService {
     /**
      * Batch dispatches emails to all members celebrating today.
      */
+    @CacheEvict(value = {"dashboardSummary", "emailSettings", "celebrationsToday"}, allEntries = true)
     @Transactional
     public EmailSendResultDto autoDispatchToday(String triggeredBy) {
         List<CelebrationItemDto> celebrations = getCelebrationsForToday();
-        EmailSetting settings = getSettings();
+        EmailSetting settings = loadOrCreateSettings();
 
         int totalFound = celebrations.size();
         int sentCount = 0;
@@ -356,12 +366,13 @@ public class EmailService {
     /**
      * Send email blessing to a single member on demand.
      */
+    @CacheEvict(value = {"dashboardSummary", "celebrationsToday"}, allEntries = true)
     @Transactional
     public EmailLog sendSingleCelebration(Long memberId, String occasion, String triggeredBy) {
         Member member = memberRepository.findWithFamilyById(memberId)
                 .orElseThrow(() -> new IllegalArgumentException("Member not found with ID: " + memberId));
 
-        EmailSetting settings = getSettings();
+        EmailSetting settings = loadOrCreateSettings();
         String pastorSig = settings.getPastorSignature() != null ? settings.getPastorSignature() : "Pastor & GraceConnect Church Family";
 
         String recipientEmail = (member.getEmail() != null && !member.getEmail().isBlank()) ? member.getEmail().trim()
@@ -430,7 +441,7 @@ public class EmailService {
      */
     @Transactional
     public EmailLog testSend(EmailTestRequest request, String triggeredBy) {
-        EmailSetting settings = getSettings();
+        EmailSetting settings = loadOrCreateSettings();
         String recipient = request.getRecipientEmail() != null ? request.getRecipientEmail().trim() : "";
         if (recipient.isBlank()) {
             throw new IllegalArgumentException("Recipient email address is required.");
