@@ -76,7 +76,7 @@ public class MemberService {
 
     @Transactional(readOnly = true)
     public MemberDto getMemberById(Long id) {
-        Member m = memberRepository.findById(id)
+        Member m = memberRepository.findWithFamilyById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Member not found on roster with ID: " + id));
         return convertToDto(m);
     }
@@ -119,7 +119,7 @@ public class MemberService {
 
     @Transactional
     public MemberDto updateMember(Long id, MemberDto dto) {
-        Member member = memberRepository.findById(id)
+        Member member = memberRepository.findWithFamilyById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Member not found on roster with ID: " + id));
 
         member.setFirstName(dto.getFirstName());

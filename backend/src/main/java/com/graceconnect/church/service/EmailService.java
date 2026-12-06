@@ -142,6 +142,13 @@ public class EmailService {
         return emailSettingRepository.save(current);
     }
 
+    private String buildSentKey(String email, String occasion) {
+        if (email == null || occasion == null) {
+            return "";
+        }
+        return email.trim().toLowerCase(Locale.ROOT) + "|" + occasion.trim().toUpperCase(Locale.ROOT);
+    }
+
     /**
      * Retrieves members celebrating today with their personalized scripture and email delivery status.
      */
@@ -156,13 +163,26 @@ public class EmailService {
         LocalDateTime startOfDay = today.atStartOfDay();
         LocalDateTime endOfDay = today.atTime(23, 59, 59);
 
-        List<Member> allMembers = memberRepository.findAll();
+        List<Member> todaysCelebrants = memberRepository.findTodaysCelebrantsWithFamily(month, day);
+        Set<String> sentTodayKeys = Collections.emptySet();
+        if (!todaysCelebrants.isEmpty()) {
+            List<Object[]> sentLogs = emailLogRepository.findSentEmailAndOccasionBetween(startOfDay, endOfDay);
+            if (sentLogs != null && !sentLogs.isEmpty()) {
+                sentTodayKeys = new HashSet<>();
+                for (Object[] row : sentLogs) {
+                    if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                        sentTodayKeys.add(buildSentKey(row[0].toString(), row[1].toString()));
+                    }
+                }
+            }
+        }
+
         List<CelebrationItemDto> items = new ArrayList<>();
 
-        for (Member m : allMembers) {
+        for (Member m : todaysCelebrants) {
             String familyName = m.getFamily() != null ? m.getFamily().getName() : "GraceConnect Member";
             String email = (m.getEmail() != null && !m.getEmail().isBlank()) ? m.getEmail().trim()
-                    : (m.getFamily() != null ? m.getFamily().getEmail() : "");
+                    : (m.getFamily() != null && m.getFamily().getEmail() != null ? m.getFamily().getEmail().trim() : "");
 
             // 1. Birthday Today
             if (m.getDob() != null && m.getDob().getMonthValue() == month && m.getDob().getDayOfMonth() == day) {
@@ -172,8 +192,7 @@ public class EmailService {
                 String subject = "✨ Happy Blessed Birthday, " + m.getFirstName() + "! 🎂 | GraceConnect Church";
                 String fullMsg = buildBirthdayPlainMessage(m.getFirstName(), age, devotional, pastorSig);
 
-                boolean alreadySent = !email.isBlank() && emailLogRepository.existsByRecipientEmailAndOccasionAndSentAtBetween(
-                        email, "BIRTHDAY", startOfDay, endOfDay);
+                boolean alreadySent = !email.isBlank() && sentTodayKeys.contains(buildSentKey(email, "BIRTHDAY"));
 
                 items.add(CelebrationItemDto.builder()
                         .memberId(m.getId())
@@ -203,8 +222,7 @@ public class EmailService {
                 String subject = "💍 Happy Wedding Anniversary, " + coupleName + "! 🕊️ | GraceConnect Church";
                 String fullMsg = buildAnniversaryPlainMessage(coupleName, familyName, years, devotional, pastorSig);
 
-                boolean alreadySent = !email.isBlank() && emailLogRepository.existsByRecipientEmailAndOccasionAndSentAtBetween(
-                        email, "ANNIVERSARY", startOfDay, endOfDay);
+                boolean alreadySent = !email.isBlank() && sentTodayKeys.contains(buildSentKey(email, "ANNIVERSARY"));
 
                 items.add(CelebrationItemDto.builder()
                         .memberId(m.getId())
@@ -258,8 +276,14 @@ public class EmailService {
         List<String> names = new ArrayList<>();
 
         LocalDate today = LocalDate.now();
-        LocalDateTime startOfDay = today.atStartOfDay();
-        LocalDateTime endOfDay = today.atTime(23, 59, 59);
+        Set<String> alreadyDispatched = new HashSet<>();
+        for (CelebrationItemDto item : celebrations) {
+            if ("SENT".equalsIgnoreCase(item.getStatus())
+                    && item.getEmail() != null && !item.getEmail().isBlank()
+                    && item.getOccasion() != null) {
+                alreadyDispatched.add(buildSentKey(item.getEmail(), item.getOccasion()));
+            }
+        }
 
         for (CelebrationItemDto item : celebrations) {
             String recipientEmail = item.getEmail();
@@ -268,10 +292,8 @@ public class EmailService {
                 continue;
             }
 
-            boolean alreadySent = emailLogRepository.existsByRecipientEmailAndOccasionAndSentAtBetween(
-                    recipientEmail, item.getOccasion(), startOfDay, endOfDay);
-
-            if (alreadySent) {
+            String dispatchKey = buildSentKey(recipientEmail, item.getOccasion());
+            if (alreadyDispatched.contains(dispatchKey)) {
                 alreadySentCount++;
                 continue;
             }
@@ -298,6 +320,7 @@ public class EmailService {
                     .sentAt(LocalDateTime.now())
                     .build();
             emailLogRepository.save(logEntry);
+            alreadyDispatched.add(dispatchKey);
 
             if ("SENT".equalsIgnoreCase(dispatchStatus.status()) || "SIMULATED".equalsIgnoreCase(dispatchStatus.status())) {
                 sentCount++;
@@ -335,7 +358,7 @@ public class EmailService {
      */
     @Transactional
     public EmailLog sendSingleCelebration(Long memberId, String occasion, String triggeredBy) {
-        Member member = memberRepository.findById(memberId)
+        Member member = memberRepository.findWithFamilyById(memberId)
                 .orElseThrow(() -> new IllegalArgumentException("Member not found with ID: " + memberId));
 
         EmailSetting settings = getSettings();

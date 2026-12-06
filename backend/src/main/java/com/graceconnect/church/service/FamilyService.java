@@ -18,7 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -41,10 +43,15 @@ public class FamilyService {
 
     public FamilyDto convertToDto(Family family) {
         if (family == null) return null;
+        return convertToDto(family, family.getMembers());
+    }
+
+    private FamilyDto convertToDto(Family family, List<Member> members) {
+        if (family == null) return null;
         
         List<MemberDto> memberDtos = null;
-        if (family.getMembers() != null) {
-            memberDtos = family.getMembers().stream()
+        if (members != null) {
+            memberDtos = members.stream()
                     .map(m -> MemberDto.builder()
                             .id(m.getId())
                             .firstName(m.getFirstName())
@@ -82,12 +89,23 @@ public class FamilyService {
         } else {
             families = familyRepository.findAll(pageable);
         }
-        return families.map(this::convertToDto);
+
+        List<Long> familyIds = families.getContent().stream()
+                .map(Family::getId)
+                .toList();
+
+        Map<Long, List<Member>> membersByFamilyId = familyIds.isEmpty()
+                ? Collections.emptyMap()
+                : memberRepository.findByFamilyIdIn(familyIds).stream()
+                        .filter(m -> m.getFamily() != null)
+                        .collect(Collectors.groupingBy(m -> m.getFamily().getId()));
+
+        return families.map(f -> convertToDto(f, membersByFamilyId.getOrDefault(f.getId(), List.of())));
     }
 
     @Transactional(readOnly = true)
     public FamilyDto getFamilyById(Long id) {
-        Family family = familyRepository.findById(id)
+        Family family = familyRepository.findWithMembersById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Family household not found with ID: " + id));
         return convertToDto(family);
     }
@@ -117,7 +135,7 @@ public class FamilyService {
 
     @Transactional
     public FamilyDto updateFamily(Long id, FamilyDto dto) {
-        Family family = familyRepository.findById(id)
+        Family family = familyRepository.findWithMembersById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Family household not found with ID: " + id));
 
         family.setName(dto.getName());
