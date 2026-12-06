@@ -463,13 +463,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 // If on dashboard, seamlessly redirect to families directory with active search
                 if (currentActivePage === 'dashboard') {
                     switchPage('families');
-                } else {
-                    // Trigger active page refresh with active search query
-                    if (currentActivePage === 'families') fetchFamiliesTab(query);
-                    if (currentActivePage === 'events') fetchEventsTab(query);
-                    if (currentActivePage === 'accounts') fetchAccountsTab(query);
-                    if (currentActivePage === 'birthdays') fetchCelebrationRemindersTab('birthdays', query);
-                    if (currentActivePage === 'marriage-anniversaries') fetchCelebrationRemindersTab('anniversaries', query);
+                } else if (currentActivePage === 'families') {
+                    fetchFamiliesTab(query);
+                } else if (currentActivePage === 'events') {
+                    if (state.events.length > 0) renderEventsViews(query);
+                    else fetchEventsTab(query);
+                } else if (currentActivePage === 'accounts') {
+                    if (state.transactions.length > 0) {
+                        ledgerFilterState.search = query;
+                        applyAndRenderAccounts();
+                    } else {
+                        fetchAccountsTab(query);
+                    }
+                } else if (currentActivePage === 'birthdays') {
+                    if (state.members.length > 0) renderCelebrationRemindersTab('birthdays', query);
+                    else fetchCelebrationRemindersTab('birthdays', query);
+                } else if (currentActivePage === 'marriage-anniversaries') {
+                    if (state.members.length > 0) renderCelebrationRemindersTab('anniversaries', query);
+                    else fetchCelebrationRemindersTab('anniversaries', query);
                 }
             }, 300);
         });
@@ -495,7 +506,11 @@ document.addEventListener('DOMContentLoaded', () => {
             if (eventsCalendarContainer) eventsCalendarContainer.style.display = 'none';
         }
         const query = searchInput ? searchInput.value.trim() : '';
-        fetchEventsTab(query);
+        if (state.events.length > 0) {
+            renderEventsViews(query);
+        } else {
+            fetchEventsTab(query);
+        }
     }
 
     if (eventViewCalendarBtn) {
@@ -505,24 +520,67 @@ document.addEventListener('DOMContentLoaded', () => {
         eventViewListBtn.addEventListener('click', () => setEventViewMode('list'));
     }
 
-    // Populate dynamic dropdown selectors inside modals
-    async function refreshDropdowns() {
+    // Populate dynamic dropdown selectors inside modals (parallel & cache-aware)
+    async function refreshDropdowns(opts = { families: true, members: true }) {
+        const needFamilies = opts.families !== false;
+        const needMembers = opts.members !== false;
+        const familiesEndpoint = '/families?size=200&sortBy=name&sortDir=asc';
+        const membersEndpoint = '/members?size=300';
+
         try {
-            const famRes = await apiRequest('/families?size=200');
-            const familySelect = document.getElementById('memberFamilyRef');
-            if (familySelect && famRes.data && famRes.data.content) {
-                familySelect.innerHTML = famRes.data.content.map(fam => `<option value="${fam.id}">${fam.name}</option>`).join('');
+            const tasks = [];
+
+            if (needFamilies) {
+                if (state.families.length > 0 && isCacheFresh(familiesEndpoint)) {
+                    tasks.push(Promise.resolve(state.families));
+                } else {
+                    tasks.push(
+                        apiRequest(familiesEndpoint).then(res => {
+                            const list = (res && res.data && res.data.content) ? res.data.content : [];
+                            state.families = list;
+                            return list;
+                        })
+                    );
+                }
+            } else {
+                tasks.push(Promise.resolve(null));
             }
 
-            const memRes = await apiRequest('/members?size=200');
-            const memberSelect = document.getElementById('donationMember');
-            if (memberSelect && memRes.data && memRes.data.content) {
-                const options = [
-                    '<option value="General Sunday Congregation">General Sunday Congregation (Basket Collection)</option>',
-                    ...memRes.data.content.map(mem => `<option value="${mem.firstName} ${mem.lastName}">${mem.firstName} ${mem.lastName}</option>`),
-                    '<option value="Anonymous / Other Giver">Anonymous / Other Giver</option>'
-                ];
-                memberSelect.innerHTML = options.join('');
+            if (needMembers) {
+                if (state.members.length > 0 && isCacheFresh(membersEndpoint)) {
+                    tasks.push(Promise.resolve(state.members));
+                } else {
+                    tasks.push(
+                        apiRequest(membersEndpoint).then(res => {
+                            const list = (res && res.data && res.data.content) ? res.data.content : [];
+                            state.members = list;
+                            return list;
+                        })
+                    );
+                }
+            } else {
+                tasks.push(Promise.resolve(null));
+            }
+
+            const [families, members] = await Promise.all(tasks);
+
+            if (needFamilies && families) {
+                const familySelect = document.getElementById('memberFamilyRef');
+                if (familySelect) {
+                    familySelect.innerHTML = families.map(fam => `<option value="${fam.id}">${fam.name}</option>`).join('');
+                }
+            }
+
+            if (needMembers && members) {
+                const memberSelect = document.getElementById('donationMember');
+                if (memberSelect) {
+                    const options = [
+                        '<option value="General Sunday Congregation">General Sunday Congregation (Basket Collection)</option>',
+                        ...members.map(mem => `<option value="${mem.firstName} ${mem.lastName}">${mem.firstName} ${mem.lastName}</option>`),
+                        '<option value="Anonymous / Other Giver">Anonymous / Other Giver</option>'
+                    ];
+                    memberSelect.innerHTML = options.join('');
+                }
             }
         } catch (e) {
             console.error('Dropdown refresh error', e);
@@ -534,10 +592,14 @@ document.addEventListener('DOMContentLoaded', () => {
     // 5. REST FETCH AND PAGE RENDER LAUNCHERS
     // ==========================================================================
 
-    // Fetch Dashboard Stats, Charts, and Timelines
-    async function fetchDashboardData() {
+    // Fetch Dashboard Stats, Charts, and Timelines concurrently with Upcoming Services
+    async function fetchDashboardData(forceRefresh = false) {
         try {
-            const json = await apiRequest('/dashboard/summary');
+            const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+            const [json] = await Promise.all([
+                apiRequest('/dashboard/summary', reqOpts),
+                fetchUpcomingServicesWidget(forceRefresh)
+            ]);
             state.dashboardData = json.data;
 
             // Render numeric metrics
@@ -597,33 +659,34 @@ document.addEventListener('DOMContentLoaded', () => {
             // Populate timeline
             const timelineContainer = document.getElementById('timelineContainer');
             if (timelineContainer && state.dashboardData.recentActivities) {
-                timelineContainer.innerHTML = state.dashboardData.recentActivities.map(act => {
-                    let styleClass = 'purple';
-                    let icon = 'ri-user-add-line';
-                    if (act.module === 'Member') { styleClass = 'blue'; icon = 'ri-user-heart-line'; }
-                    if (act.module === 'Offering') { styleClass = 'teal'; icon = 'ri-wallet-3-line'; }
-                    if (act.module === 'Schedule') { styleClass = 'rose'; icon = 'ri-calendar-event-line'; }
+                if (state.dashboardData.recentActivities.length === 0) {
+                    timelineContainer.innerHTML = '<p style="padding: 16px; color: var(--text-light); font-size: 13px;">No recent congregation activities recorded yet.</p>';
+                } else {
+                    timelineContainer.innerHTML = state.dashboardData.recentActivities.map(act => {
+                        let styleClass = 'purple';
+                        let icon = 'ri-user-add-line';
+                        if (act.module === 'Member') { styleClass = 'blue'; icon = 'ri-user-heart-line'; }
+                        if (act.module === 'Offering') { styleClass = 'teal'; icon = 'ri-wallet-3-line'; }
+                        if (act.module === 'Schedule') { styleClass = 'rose'; icon = 'ri-calendar-event-line'; }
 
-                    const timeStr = new Date(act.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                    return `
-                        <div class="timeline-item ${styleClass}">
-                            <div class="timeline-dot"></div>
-                            <div class="timeline-content">
-                                <div class="timeline-info">
-                                    <span class="timeline-text">${act.action}</span>
-                                    <div class="timeline-meta">
-                                        <i class="${icon}"></i> ${act.performedBy} <span></span> ${timeStr}
+                        const timeStr = new Date(act.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                        return `
+                            <div class="timeline-item ${styleClass}">
+                                <div class="timeline-dot"></div>
+                                <div class="timeline-content">
+                                    <div class="timeline-info">
+                                        <span class="timeline-text">${act.action}</span>
+                                        <div class="timeline-meta">
+                                            <i class="${icon}"></i> ${act.performedBy} <span></span> ${timeStr}
+                                        </div>
                                     </div>
+                                    <span class="timeline-badge ${styleClass}">${act.module}</span>
                                 </div>
-                                <span class="timeline-badge ${styleClass}">${act.module}</span>
                             </div>
-                        </div>
-                    `;
-                }).join('');
+                        `;
+                    }).join('');
+                }
             }
-
-            // Populate upcoming services on the right sidebar widget
-            fetchUpcomingServicesWidget();
 
         } catch (e) {
             console.error('Dashboard data fetch error', e);
@@ -631,11 +694,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Fetch upcoming services for sidebar widget
-    async function fetchUpcomingServicesWidget() {
+    async function fetchUpcomingServicesWidget(forceRefresh = false) {
         const widgetContainer = document.getElementById('upcomingFunctionsWidgetList');
         if (!widgetContainer) return;
         try {
-            const json = await apiRequest('/events/upcoming');
+            const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+            const json = await apiRequest('/events/upcoming', reqOpts);
             if (json.data && json.data.length > 0) {
                 widgetContainer.innerHTML = json.data.slice(0, 3).map(ev => {
                     const d = new Date(ev.date);
@@ -659,9 +723,20 @@ document.addEventListener('DOMContentLoaded', () => {
                         </div>
                     `;
                 }).join('');
+            } else {
+                widgetContainer.innerHTML = `
+                    <div style="padding: 16px; color: var(--text-light); text-align: center; width: 100%; font-size: 12.5px;">
+                        No upcoming services scheduled.
+                    </div>
+                `;
             }
         } catch (e) {
             console.error('Sidebar functions load error', e);
+            widgetContainer.innerHTML = `
+                <div style="padding: 16px; color: var(--text-light); text-align: center; width: 100%; font-size: 12.5px;">
+                    Unable to load upcoming services.
+                </div>
+            `;
         }
     }
 
@@ -670,10 +745,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const container = document.getElementById('familiesListContainer');
         if (!container) return;
         try {
-            const json = await apiRequest(`/families?size=200&sortBy=name&sortDir=asc&search=${encodeURIComponent(search)}`);
-            state.families = json.data.content;
+            const trimmedSearch = (search || '').trim();
+            const familiesEndpoint = trimmedSearch
+                ? `/families?size=200&sortBy=name&sortDir=asc&search=${encodeURIComponent(trimmedSearch)}`
+                : '/families?size=200&sortBy=name&sortDir=asc';
+            const json = await apiRequest(familiesEndpoint);
+            const families = (json.data && json.data.content) ? json.data.content : [];
+            if (!trimmedSearch) {
+                state.families = families;
+            }
             
-            if (state.families.length === 0) {
+            if (families.length === 0) {
                 container.innerHTML = `
                     <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
                         <i class="ri-search-eye-line" style="font-size: 38px; color: var(--primary-purple); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
@@ -684,7 +766,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
-            container.innerHTML = state.families.map(fam => {
+            container.innerHTML = families.map(fam => {
                 const count = fam.members ? fam.members.length : 0;
                 
                 const membersListHtml = count > 0 
@@ -737,16 +819,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    window.openAddMemberModal = function (familyId) {
+    window.openAddMemberModal = async function (familyId) {
         const familyRefSelect = document.getElementById('memberFamilyRef');
         if (familyRefSelect) {
-            refreshDropdowns().then(() => {
-                familyRefSelect.value = familyId;
-                openModal('addMember');
-            });
-        } else {
-            openModal('addMember');
+            await refreshDropdowns({ families: true, members: false });
+            familyRefSelect.value = familyId;
         }
+        openModal('addMember', { skipRefresh: true });
     };
 
     window.removeMemberFromFamily = async function (memberId, familyId) {
@@ -774,68 +853,74 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
+    // Render Events views in-memory from state.events without redundant API calls
+    function renderEventsViews(search = '') {
+        const container = document.getElementById('eventsListContainer');
+        const calContainer = document.getElementById('eventsCalendarContainer');
+        if (!container || !calContainer) return;
+
+        let events = state.events || [];
+        const term = (search || '').toLowerCase().trim();
+        if (term !== '') {
+            events = events.filter(ev =>
+                (ev.title && ev.title.toLowerCase().includes(term)) ||
+                (ev.category && ev.category.toLowerCase().includes(term)) ||
+                (ev.location && ev.location.toLowerCase().includes(term)) ||
+                (ev.time && ev.time.toLowerCase().includes(term))
+            );
+        }
+
+        // List view rendering
+        if (events.length === 0) {
+            container.innerHTML = `
+                <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
+                    <i class="ri-search-eye-line" style="font-size: 38px; color: var(--primary-purple); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
+                    <p style="font-size: 14px; font-weight: 500;">No scheduled events matched your search filter.</p>
+                </div>
+            `;
+        } else {
+            container.innerHTML = events.map(ev => `
+                <div class="records-card">
+                    <div class="record-avatar" style="background: rgba(139, 92, 246, 0.08); display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--primary-purple)">
+                        <i class="ri-calendar-event-line"></i>
+                    </div>
+                    <div class="record-info">
+                        <span class="record-title">${ev.title}</span>
+                        <span class="record-subtitle"><i class="ri-time-line"></i> ${ev.time} • <i class="ri-map-pin-line"></i> ${ev.location}</span>
+                        <div class="record-subtitle" style="margin-top: 4px; font-weight: 600; color: var(--primary-purple)">
+                            Date: ${new Date(ev.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+                        </div>
+                        <span class="record-tag" style="text-transform: uppercase;">${ev.category}</span>
+                        <div style="margin-top:12px; display:flex; gap:8px;">
+                            <button class="subpage-btn" style="padding:4px 8px; font-size:11px;" onclick="deleteEventRecord('${ev.id}')"><i class="ri-delete-bin-line"></i> Cancel</button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // Calendar view rendering
+        renderFullScreenEventsCalendar(events);
+    }
+
     // Fetch Events tab
-    async function fetchEventsTab(search = '') {
+    async function fetchEventsTab(search = '', forceRefresh = false) {
         const container = document.getElementById('eventsListContainer');
         const calContainer = document.getElementById('eventsCalendarContainer');
         if (!container || !calContainer) return;
 
         try {
-            const json = await apiRequest('/events?size=200&sortBy=date&sortDir=asc');
-            let events = json.data.content;
-            
-            // Filter events locally by the search string
-            if (search.trim() !== '') {
-                const term = search.toLowerCase().trim();
-                events = events.filter(ev => 
-                    ev.title.toLowerCase().includes(term) ||
-                    ev.category.toLowerCase().includes(term) ||
-                    (ev.location && ev.location.toLowerCase().includes(term)) ||
-                    (ev.time && ev.time.toLowerCase().includes(term))
-                );
-            }
-
-            state.events = events;
-
-            // List view rendering
-            if (events.length === 0) {
-                container.innerHTML = `
-                    <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
-                        <i class="ri-search-eye-line" style="font-size: 38px; color: var(--primary-purple); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
-                        <p style="font-size: 14px; font-weight: 500;">No scheduled events matched your search filter.</p>
-                    </div>
-                `;
-            } else {
-                container.innerHTML = events.map(ev => `
-                    <div class="records-card">
-                        <div class="record-avatar" style="background: rgba(139, 92, 246, 0.08); display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--primary-purple)">
-                            <i class="ri-calendar-event-line"></i>
-                        </div>
-                        <div class="record-info">
-                            <span class="record-title">${ev.title}</span>
-                            <span class="record-subtitle"><i class="ri-time-line"></i> ${ev.time} • <i class="ri-map-pin-line"></i> ${ev.location}</span>
-                            <div class="record-subtitle" style="margin-top: 4px; font-weight: 600; color: var(--primary-purple)">
-                                Date: ${new Date(ev.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
-                            </div>
-                            <span class="record-tag" style="text-transform: uppercase;">${ev.category}</span>
-                            <div style="margin-top:12px; display:flex; gap:8px;">
-                                <button class="subpage-btn" style="padding:4px 8px; font-size:11px;" onclick="deleteEventRecord('${ev.id}')"><i class="ri-delete-bin-line"></i> Cancel</button>
-                            </div>
-                        </div>
-                    </div>
-                `).join('');
-            }
-
-            // Calendar view rendering
-            renderFullScreenEventsCalendar();
-
+            const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+            const json = await apiRequest('/events?size=200&sortBy=date&sortDir=asc', reqOpts);
+            state.events = (json.data && json.data.content) ? json.data.content : [];
+            renderEventsViews(search);
         } catch (e) {
             container.innerHTML = `<p style="padding: 24px; color: var(--primary-rose);">Unable to load event schedules.</p>`;
         }
     }
 
     // Gorgeous full screen monthly calendar grid rendering logic
-    function renderFullScreenEventsCalendar() {
+    function renderFullScreenEventsCalendar(eventsToRender = state.events) {
         const calContainer = document.getElementById('eventsCalendarContainer');
         if (!calContainer) return;
 
@@ -872,15 +957,15 @@ document.addEventListener('DOMContentLoaded', () => {
         // Bind calendar controls
         document.getElementById('calTodayBtn').addEventListener('click', () => {
             eventsCalendarDate = new Date(2026, 4, 25); // Today in our preseeded system (May 25, 2026)
-            renderFullScreenEventsCalendar();
+            renderFullScreenEventsCalendar(eventsToRender);
         });
         document.getElementById('calPrevBtn').addEventListener('click', () => {
             eventsCalendarDate.setMonth(eventsCalendarDate.getMonth() - 1);
-            renderFullScreenEventsCalendar();
+            renderFullScreenEventsCalendar(eventsToRender);
         });
         document.getElementById('calNextBtn').addEventListener('click', () => {
             eventsCalendarDate.setMonth(eventsCalendarDate.getMonth() + 1);
-            renderFullScreenEventsCalendar();
+            renderFullScreenEventsCalendar(eventsToRender);
         });
 
         const gridBody = document.getElementById('calGridBody');
@@ -904,9 +989,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             cell.innerHTML = `<span class="cell-number">${i}</span>`;
 
-            // Query pre-filtered state.events for this day
+            // Query filtered events list for this day
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
-            const dayEvents = state.events.filter(ev => ev.date === dateStr);
+            const dayEvents = (eventsToRender || []).filter(ev => ev.date === dateStr);
 
             dayEvents.forEach(ev => {
                 const eventItem = document.createElement('div');
@@ -1192,6 +1277,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!modal) return;
 
         setFinancialTransactionType(type);
+        if (type === 'INCOME') {
+            refreshDropdowns({ families: false, members: true });
+        }
 
         const dateInput = document.getElementById('donationDate');
         if (dateInput) {
@@ -1518,10 +1606,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 const msg = `Email dispatch complete! ✅ ${d.successfullySent} blessings sent, ${d.alreadySentToday} already sent, ${d.failed} failed.`;
                 showToast('Email Auto-Dispatcher', msg, d.failed > 0 ? 'warning' : 'success');
                 
-                // Refresh celebrations and tabs
-                fetchCelebrationRemindersTab('birthdays');
-                fetchCelebrationRemindersTab('anniversaries');
-                populateCelebrationWidget('birthdays');
+                // Re-render celebrations and tabs in-memory (fetch once only if state.members is empty)
+                const searchVal = document.getElementById('searchInput') ? document.getElementById('searchInput').value.trim() : '';
+                if (state.members.length > 0) {
+                    renderCelebrationRemindersTab('birthdays', searchVal);
+                    renderCelebrationRemindersTab('anniversaries', searchVal);
+                    renderCelebrationWidget('birthdays');
+                } else {
+                    await fetchCelebrationRemindersTab('birthdays', searchVal);
+                    renderCelebrationRemindersTab('anniversaries', searchVal);
+                    renderCelebrationWidget('birthdays');
+                }
             }
         } catch (e) {
             showToast('Dispatch Error', e.message || 'Could not trigger email auto-dispatch.', 'danger');
@@ -1558,8 +1653,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 const modal = document.getElementById('emailWishModal');
                 if (modal) modal.style.display = 'none';
 
-                fetchCelebrationRemindersTab('birthdays');
-                fetchCelebrationRemindersTab('anniversaries');
+                const searchVal = document.getElementById('searchInput') ? document.getElementById('searchInput').value.trim() : '';
+                if (state.members.length > 0) {
+                    renderCelebrationRemindersTab('birthdays', searchVal);
+                    renderCelebrationRemindersTab('anniversaries', searchVal);
+                } else {
+                    await fetchCelebrationRemindersTab('birthdays', searchVal);
+                    renderCelebrationRemindersTab('anniversaries', searchVal);
+                }
             }
         } catch (e) {
             showToast('Email Dispatch Failed', e.message, 'danger');
@@ -1686,166 +1787,184 @@ document.addEventListener('DOMContentLoaded', () => {
     let activeBdayFilter = 'all';
     let activeAnnFilter = 'all';
 
-    // Renders custom lists for birthdays / anniversaries tabs with live Email blessing triggers
-    async function fetchCelebrationRemindersTab(type, search = '') {
+    // Renders custom lists for birthdays / anniversaries tabs in-memory from state.members
+    function renderCelebrationRemindersTab(type, search = '') {
         const bdayContainer = document.getElementById('birthdaysListContainer');
         const annContainer = document.getElementById('anniversariesListContainer');
 
+        let members = state.members || [];
+        const today = new Date();
+        const currentMonth = today.getMonth() + 1;
+        const currentDay = today.getDate();
+
+        if ((search || '').trim() !== '') {
+            const term = search.toLowerCase().trim();
+            members = members.filter(m =>
+                (`${m.firstName || ''} ${m.lastName || ''}`).toLowerCase().includes(term) ||
+                (m.mobileNumber && m.mobileNumber.includes(term))
+            );
+        }
+
+        if (type === 'birthdays' && bdayContainer) {
+            let filtered = members.filter(m => m.dob);
+
+            if (activeBdayFilter === 'today') {
+                filtered = filtered.filter(m => {
+                    const parts = m.dob.split('-');
+                    return parseInt(parts[1], 10) === currentMonth && parseInt(parts[2], 10) === currentDay;
+                });
+            } else if (activeBdayFilter === 'month') {
+                filtered = filtered.filter(m => {
+                    const parts = m.dob.split('-');
+                    return parseInt(parts[1], 10) === currentMonth;
+                });
+            }
+
+            if (filtered.length === 0) {
+                bdayContainer.innerHTML = `
+                    <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
+                        <i class="ri-cake-2-line" style="font-size: 38px; color: var(--primary-purple); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
+                        <p style="font-size: 14px; font-weight: 500;">No birthdays found matching this filter.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            bdayContainer.innerHTML = filtered.map(m => {
+                const dobParts = m.dob.split('-');
+                const isToday = parseInt(dobParts[1], 10) === currentMonth && parseInt(dobParts[2], 10) === currentDay;
+                const badgeText = isToday ? '🎉 Birthday Today!' : `DOB: ${m.dob}`;
+                const badgeBg = isToday ? 'rgba(99, 102, 241, 0.15)' : 'rgba(139, 92, 246, 0.08)';
+                const badgeColor = isToday ? '#4f46e5' : 'var(--primary-purple)';
+
+                const actionButtons = isToday
+                    ? `<button class="btn-send-api-single" onclick="sendSingleEmailApi('${m.id}', 'BIRTHDAY')" title="Send automatically via church Mail server">
+                            <i class="ri-mail-send-line"></i> Auto-Send Email
+                       </button>
+                       <button class="btn-email btn-email-sm" onclick="openEmailWishModal('birthday', '${m.id}')">
+                           <i class="ri-mail-open-line"></i> Mail App / Preview
+                       </button>`
+                    : `<button class="btn-email btn-email-sm" onclick="openEmailWishModal('birthday', '${m.id}')">
+                           <i class="ri-mail-send-line"></i> Email Blessing
+                       </button>`;
+
+                return `
+                    <div class="records-card">
+                        <div class="record-avatar">
+                            <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
+                        </div>
+                        <div class="record-info" style="flex:1;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <span class="record-title">${m.firstName} ${m.lastName}</span>
+                                <span class="record-tag" style="background: ${badgeBg}; color: ${badgeColor}; font-weight:700;">
+                                    ${badgeText}
+                                </span>
+                            </div>
+                            <span class="record-subtitle"><i class="ri-mail-line"></i> ${m.email || 'No email registered'}</span>
+                            <div style="margin-top:12px; display:flex; gap:8px; align-items:center;">
+                                ${actionButtons}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        if (type === 'anniversaries' && annContainer) {
+            let married = members.filter(m => m.marriageStatus === 'Married' && m.marriageDate);
+
+            if (activeAnnFilter === 'today') {
+                married = married.filter(m => {
+                    const parts = m.marriageDate.split('-');
+                    return parseInt(parts[1], 10) === currentMonth && parseInt(parts[2], 10) === currentDay;
+                });
+            } else if (activeAnnFilter === 'month') {
+                married = married.filter(m => {
+                    const parts = m.marriageDate.split('-');
+                    return parseInt(parts[1], 10) === currentMonth;
+                });
+            }
+
+            if (married.length === 0) {
+                annContainer.innerHTML = `
+                    <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
+                        <i class="ri-hearts-line" style="font-size: 38px; color: var(--primary-rose); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
+                        <p style="font-size: 14px; font-weight: 500;">No marriage anniversaries found matching this filter.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            annContainer.innerHTML = married.map(m => {
+                const mParts = m.marriageDate.split('-');
+                const isToday = parseInt(mParts[1], 10) === currentMonth && parseInt(mParts[2], 10) === currentDay;
+                const milestone = calculateAnniversaryYears(m.marriageDate);
+                const badgeText = isToday ? `💍 Anniversary Today! (${milestone})` : `${milestone || ''} Anniversary • ${m.marriageDate}`;
+
+                const actionButtons = isToday
+                    ? `<button class="btn-send-api-single" onclick="sendSingleEmailApi('${m.id}', 'ANNIVERSARY')" title="Send automatically via church Mail server">
+                            <i class="ri-mail-send-line"></i> Auto-Send Email
+                       </button>
+                       <button class="btn-email btn-email-sm" onclick="openEmailWishModal('anniversary', '${m.id}')">
+                           <i class="ri-mail-open-line"></i> Mail App / Preview
+                       </button>`
+                    : `<button class="btn-email btn-email-sm" onclick="openEmailWishModal('anniversary', '${m.id}')">
+                           <i class="ri-mail-send-line"></i> Email Blessing
+                       </button>`;
+
+                return `
+                    <div class="records-card">
+                        <div class="record-avatar" style="background: rgba(244, 63, 94, 0.08); display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--primary-rose)">
+                            <i class="ri-hearts-line"></i>
+                        </div>
+                        <div class="record-info" style="flex:1;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <span class="record-title">${m.firstName} ${m.lastName} & Family</span>
+                                <span class="record-tag" style="background: rgba(244, 63, 94, 0.1); color: var(--primary-rose); font-weight:700;">
+                                    ${badgeText}
+                                </span>
+                            </div>
+                            <span class="record-subtitle"><i class="ri-calendar-line"></i> Married on: ${m.marriageDate} • ✉️ ${m.email || 'No email registered'}</span>
+                            <div style="margin-top:12px; display:flex; gap:8px;">
+                                ${actionButtons}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    async function fetchCelebrationRemindersTab(type, search = '', forceRefresh = false) {
+        const bdayContainer = document.getElementById('birthdaysListContainer');
+        const annContainer = document.getElementById('anniversariesListContainer');
+        const targetContainer = type === 'birthdays' ? bdayContainer : annContainer;
+        if (!targetContainer) return;
+
         try {
-            const json = await apiRequest('/members?size=300');
-            let members = json.data.content;
-            state.members = members;
-
-            const today = new Date();
-            const currentMonth = today.getMonth() + 1;
-            const currentDay = today.getDate();
-
-            if (search.trim() !== '') {
-                const term = search.toLowerCase().trim();
-                members = members.filter(m => 
-                    (m.firstName + ' ' + m.lastName).toLowerCase().includes(term) ||
-                    (m.mobileNumber && m.mobileNumber.includes(term))
-                );
+            if (!forceRefresh && state.members.length > 0 && isCacheFresh('/members?size=300')) {
+                renderCelebrationRemindersTab(type, search);
+                return;
             }
-
-            if (type === 'birthdays' && bdayContainer) {
-                let filtered = members.filter(m => m.dob);
-
-                if (activeBdayFilter === 'today') {
-                    filtered = filtered.filter(m => {
-                        const parts = m.dob.split('-');
-                        return parseInt(parts[1], 10) === currentMonth && parseInt(parts[2], 10) === currentDay;
-                    });
-                } else if (activeBdayFilter === 'month') {
-                    filtered = filtered.filter(m => {
-                        const parts = m.dob.split('-');
-                        return parseInt(parts[1], 10) === currentMonth;
-                    });
-                }
-
-                if (filtered.length === 0) {
-                    bdayContainer.innerHTML = `
-                        <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
-                            <i class="ri-cake-2-line" style="font-size: 38px; color: var(--primary-purple); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
-                            <p style="font-size: 14px; font-weight: 500;">No birthdays found matching this filter.</p>
-                        </div>
-                    `;
-                    return;
-                }
-
-                bdayContainer.innerHTML = filtered.map(m => {
-                    const dobParts = m.dob.split('-');
-                    const isToday = parseInt(dobParts[1], 10) === currentMonth && parseInt(dobParts[2], 10) === currentDay;
-                    const badgeText = isToday ? '🎉 Birthday Today!' : `DOB: ${m.dob}`;
-                    const badgeBg = isToday ? 'rgba(99, 102, 241, 0.15)' : 'rgba(139, 92, 246, 0.08)';
-                    const badgeColor = isToday ? '#4f46e5' : 'var(--primary-purple)';
-
-                    const actionButtons = isToday
-                        ? `<button class="btn-send-api-single" onclick="sendSingleEmailApi('${m.id}', 'BIRTHDAY')" title="Send automatically via church Mail server">
-                                <i class="ri-mail-send-line"></i> Auto-Send Email
-                           </button>
-                           <button class="btn-email btn-email-sm" onclick="openEmailWishModal('birthday', '${m.id}')">
-                               <i class="ri-mail-open-line"></i> Mail App / Preview
-                           </button>`
-                        : `<button class="btn-email btn-email-sm" onclick="openEmailWishModal('birthday', '${m.id}')">
-                               <i class="ri-mail-send-line"></i> Email Blessing
-                           </button>`;
-
-                    return `
-                        <div class="records-card">
-                            <div class="record-avatar">
-                                <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
-                            </div>
-                            <div class="record-info" style="flex:1;">
-                                <div style="display:flex; justify-content:space-between; align-items:center;">
-                                    <span class="record-title">${m.firstName} ${m.lastName}</span>
-                                    <span class="record-tag" style="background: ${badgeBg}; color: ${badgeColor}; font-weight:700;">
-                                        ${badgeText}
-                                    </span>
-                                </div>
-                                <span class="record-subtitle"><i class="ri-mail-line"></i> ${m.email || 'No email registered'}</span>
-                                <div style="margin-top:12px; display:flex; gap:8px; align-items:center;">
-                                    ${actionButtons}
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            }
-
-            if (type === 'anniversaries' && annContainer) {
-                let married = members.filter(m => m.marriageStatus === 'Married' && m.marriageDate);
-
-                if (activeAnnFilter === 'today') {
-                    married = married.filter(m => {
-                        const parts = m.marriageDate.split('-');
-                        return parseInt(parts[1], 10) === currentMonth && parseInt(parts[2], 10) === currentDay;
-                    });
-                } else if (activeAnnFilter === 'month') {
-                    married = married.filter(m => {
-                        const parts = m.marriageDate.split('-');
-                        return parseInt(parts[1], 10) === currentMonth;
-                    });
-                }
-
-                if (married.length === 0) {
-                    annContainer.innerHTML = `
-                        <div style="padding: 40px 24px; text-align: center; color: var(--text-light); width: 100%;">
-                            <i class="ri-hearts-line" style="font-size: 38px; color: var(--primary-rose); display: block; margin-bottom: 12px; opacity: 0.7;"></i>
-                            <p style="font-size: 14px; font-weight: 500;">No marriage anniversaries found matching this filter.</p>
-                        </div>
-                    `;
-                    return;
-                }
-
-                annContainer.innerHTML = married.map(m => {
-                    const mParts = m.marriageDate.split('-');
-                    const isToday = parseInt(mParts[1], 10) === currentMonth && parseInt(mParts[2], 10) === currentDay;
-                    const milestone = calculateAnniversaryYears(m.marriageDate);
-                    const badgeText = isToday ? `💍 Anniversary Today! (${milestone})` : `${milestone || ''} Anniversary • ${m.marriageDate}`;
-
-                    const actionButtons = isToday
-                        ? `<button class="btn-send-api-single" onclick="sendSingleEmailApi('${m.id}', 'ANNIVERSARY')" title="Send automatically via church Mail server">
-                                <i class="ri-mail-send-line"></i> Auto-Send Email
-                           </button>
-                           <button class="btn-email btn-email-sm" onclick="openEmailWishModal('anniversary', '${m.id}')">
-                               <i class="ri-mail-open-line"></i> Mail App / Preview
-                           </button>`
-                        : `<button class="btn-email btn-email-sm" onclick="openEmailWishModal('anniversary', '${m.id}')">
-                               <i class="ri-mail-send-line"></i> Email Blessing
-                           </button>`;
-
-                    return `
-                        <div class="records-card">
-                            <div class="record-avatar" style="background: rgba(244, 63, 94, 0.08); display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--primary-rose)">
-                                <i class="ri-hearts-line"></i>
-                            </div>
-                            <div class="record-info" style="flex:1;">
-                                <div style="display:flex; justify-content:space-between; align-items:center;">
-                                    <span class="record-title">${m.firstName} ${m.lastName} & Family</span>
-                                    <span class="record-tag" style="background: rgba(244, 63, 94, 0.1); color: var(--primary-rose); font-weight:700;">
-                                        ${badgeText}
-                                    </span>
-                                </div>
-                                <span class="record-subtitle"><i class="ri-calendar-line"></i> Married on: ${m.marriageDate} • ✉️ ${m.email || 'No email registered'}</span>
-                                <div style="margin-top:12px; display:flex; gap:8px;">
-                                    ${actionButtons}
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            }
+            const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+            const json = await apiRequest('/members?size=300', reqOpts);
+            state.members = (json.data && json.data.content) ? json.data.content : [];
+            renderCelebrationRemindersTab(type, search);
         } catch (e) { }
     }
 
-    // Birthday and Anniversary filter button triggers
+    // Birthday and Anniversary filter button triggers (instant in-memory filter when loaded)
     document.querySelectorAll('#bdayFilterGroup [data-bday-filter]').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('#bdayFilterGroup [data-bday-filter]').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             activeBdayFilter = btn.getAttribute('data-bday-filter');
-            fetchCelebrationRemindersTab('birthdays');
+            const query = searchInput ? searchInput.value.trim() : '';
+            if (state.members.length > 0) {
+                renderCelebrationRemindersTab('birthdays', query);
+            } else {
+                fetchCelebrationRemindersTab('birthdays', query);
+            }
         });
     });
 
@@ -1854,7 +1973,12 @@ document.addEventListener('DOMContentLoaded', () => {
             document.querySelectorAll('#annFilterGroup [data-ann-filter]').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             activeAnnFilter = btn.getAttribute('data-ann-filter');
-            fetchCelebrationRemindersTab('anniversaries');
+            const query = searchInput ? searchInput.value.trim() : '';
+            if (state.members.length > 0) {
+                renderCelebrationRemindersTab('anniversaries', query);
+            } else {
+                fetchCelebrationRemindersTab('anniversaries', query);
+            }
         });
     });
 
@@ -1863,87 +1987,118 @@ document.addEventListener('DOMContentLoaded', () => {
     const celebrationTabAnniversaries = document.getElementById('celebrationTabAnniversaries');
     const celebrationList = document.getElementById('celebrationList');
 
-    async function populateCelebrationWidget(mode) {
+    function renderCelebrationWidget(mode) {
         if (!celebrationList) return;
+        const members = state.members || [];
+        const today = new Date();
+        const curMonth = today.getMonth() + 1;
+        const curDay = today.getDate();
+
+        if (mode === 'birthdays') {
+            if (celebrationTabBirthdays) celebrationTabBirthdays.classList.add('active');
+            if (celebrationTabAnniversaries) celebrationTabAnniversaries.classList.remove('active');
+
+            // Sort: birthdays today first, then others
+            const bdays = members.filter(m => m.dob).sort((a, b) => {
+                const aP = a.dob.split('-');
+                const bP = b.dob.split('-');
+                const aIsToday = parseInt(aP[1], 10) === curMonth && parseInt(aP[2], 10) === curDay ? 0 : 1;
+                const bIsToday = parseInt(bP[1], 10) === curMonth && parseInt(bP[2], 10) === curDay ? 0 : 1;
+                return aIsToday - bIsToday;
+            });
+
+            if (bdays.length === 0) {
+                celebrationList.innerHTML = '<p style="padding: 12px; font-size: 12px; color: var(--text-light); text-align: center;">No member birthdays found.</p>';
+                return;
+            }
+
+            celebrationList.innerHTML = bdays.slice(0, 5).map(m => {
+                const dobParts = m.dob.split('-');
+                const isToday = parseInt(dobParts[1], 10) === curMonth && parseInt(dobParts[2], 10) === curDay;
+
+                return `
+                    <div class="reminder-item">
+                        <div class="reminder-avatar">
+                            <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
+                        </div>
+                        <div class="reminder-details" style="flex:1;">
+                            <span class="reminder-name">${m.firstName} ${m.lastName}</span>
+                            <span class="reminder-date">
+                                <i class="ri-cake-2-line"></i> ${isToday ? '<strong style="color:#128C7E;">🎉 Today!</strong>' : m.dob}
+                            </span>
+                        </div>
+                        <button class="reminder-action-btn" title="Send Email Blessing" style="background:linear-gradient(135deg, #6366f1, #4f46e5); color:white; border-color:#6366f1;" onclick="openEmailWishModal('birthday', '${m.id}')">
+                            <i class="ri-mail-send-line"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        } else {
+            if (celebrationTabBirthdays) celebrationTabBirthdays.classList.remove('active');
+            if (celebrationTabAnniversaries) celebrationTabAnniversaries.classList.add('active');
+
+            const married = members.filter(m => m.marriageStatus === 'Married' && m.marriageDate);
+            if (married.length === 0) {
+                celebrationList.innerHTML = '<p style="padding: 12px; font-size: 12px; color: var(--text-light); text-align: center;">No marriage anniversaries found.</p>';
+                return;
+            }
+
+            celebrationList.innerHTML = married.slice(0, 5).map(m => {
+                const mParts = m.marriageDate.split('-');
+                const isToday = parseInt(mParts[1], 10) === curMonth && parseInt(mParts[2], 10) === curDay;
+                const milestone = calculateAnniversaryYears(m.marriageDate);
+
+                return `
+                    <div class="reminder-item">
+                        <div class="reminder-avatar" style="background: rgba(244, 63, 94, 0.08); display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--primary-rose)">
+                            <i class="ri-hearts-line"></i>
+                        </div>
+                        <div class="reminder-details" style="flex:1;">
+                            <span class="reminder-name">${m.firstName} & Spouse</span>
+                            <span class="reminder-date">
+                                <i class="ri-calendar-line"></i> ${isToday ? '<strong style="color:var(--primary-rose);">💍 Today!</strong>' : (milestone ? milestone + ' Anniv.' : m.marriageDate)}
+                            </span>
+                        </div>
+                        <button class="reminder-action-btn" title="Send Anniversary Email Blessing" style="background:linear-gradient(135deg, #6366f1, #4f46e5); color:white; border-color:#6366f1;" onclick="openEmailWishModal('anniversary', '${m.id}')">
+                            <i class="ri-mail-send-line"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    async function populateCelebrationWidget(mode, forceRefresh = false) {
+        if (!celebrationList) return;
+        if (!forceRefresh && state.members.length > 0 && isCacheFresh('/members?size=300')) {
+            renderCelebrationWidget(mode);
+            return;
+        }
         celebrationList.innerHTML = '';
 
         try {
-            const json = await apiRequest('/members?size=200');
-            const members = json.data.content;
-            state.members = members;
-
-            const today = new Date();
-            const curMonth = today.getMonth() + 1;
-            const curDay = today.getDate();
-
-            if (mode === 'birthdays') {
-                if (celebrationTabBirthdays) celebrationTabBirthdays.classList.add('active');
-                if (celebrationTabAnniversaries) celebrationTabAnniversaries.classList.remove('active');
-
-                // Sort: birthdays today first, then this month, then others
-                const bdays = members.filter(m => m.dob).sort((a, b) => {
-                    const aP = a.dob.split('-');
-                    const bP = b.dob.split('-');
-                    const aIsToday = parseInt(aP[1], 10) === curMonth && parseInt(aP[2], 10) === curDay ? 0 : 1;
-                    const bIsToday = parseInt(bP[1], 10) === curMonth && parseInt(bP[2], 10) === curDay ? 0 : 1;
-                    return aIsToday - bIsToday;
-                });
-
-                celebrationList.innerHTML = bdays.slice(0, 5).map(m => {
-                    const dobParts = m.dob.split('-');
-                    const isToday = parseInt(dobParts[1], 10) === curMonth && parseInt(dobParts[2], 10) === curDay;
-
-                    return `
-                        <div class="reminder-item">
-                            <div class="reminder-avatar">
-                                <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
-                            </div>
-                            <div class="reminder-details" style="flex:1;">
-                                <span class="reminder-name">${m.firstName} ${m.lastName}</span>
-                                <span class="reminder-date">
-                                    <i class="ri-cake-2-line"></i> ${isToday ? '<strong style="color:#128C7E;">🎉 Today!</strong>' : m.dob}
-                                </span>
-                            </div>
-                            <button class="reminder-action-btn" title="Send Email Blessing" style="background:linear-gradient(135deg, #6366f1, #4f46e5); color:white; border-color:#6366f1;" onclick="openEmailWishModal('birthday', '${m.id}')">
-                                <i class="ri-mail-send-line"></i>
-                            </button>
-                        </div>
-                    `;
-                }).join('');
-            } else {
-                if (celebrationTabBirthdays) celebrationTabBirthdays.classList.remove('active');
-                if (celebrationTabAnniversaries) celebrationTabAnniversaries.classList.add('active');
-
-                const married = members.filter(m => m.marriageStatus === 'Married' && m.marriageDate);
-                celebrationList.innerHTML = married.slice(0, 5).map(m => {
-                    const mParts = m.marriageDate.split('-');
-                    const isToday = parseInt(mParts[1], 10) === curMonth && parseInt(mParts[2], 10) === curDay;
-                    const milestone = calculateAnniversaryYears(m.marriageDate);
-
-                    return `
-                        <div class="reminder-item">
-                            <div class="reminder-avatar" style="background: rgba(244, 63, 94, 0.08); display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--primary-rose)">
-                                <i class="ri-hearts-line"></i>
-                            </div>
-                            <div class="reminder-details" style="flex:1;">
-                                <span class="reminder-name">${m.firstName} & Spouse</span>
-                                <span class="reminder-date">
-                                    <i class="ri-calendar-line"></i> ${isToday ? '<strong style="color:var(--primary-rose);">💍 Today!</strong>' : (milestone ? milestone + ' Anniv.' : m.marriageDate)}
-                                </span>
-                            </div>
-                            <button class="reminder-action-btn" title="Send Anniversary Email Blessing" style="background:linear-gradient(135deg, #6366f1, #4f46e5); color:white; border-color:#6366f1;" onclick="openEmailWishModal('anniversary', '${m.id}')">
-                                <i class="ri-mail-send-line"></i>
-                            </button>
-                        </div>
-                    `;
-                }).join('');
-            }
+            const reqOpts = forceRefresh ? { forceRefresh: true } : {};
+            const json = await apiRequest('/members?size=300', reqOpts);
+            state.members = (json.data && json.data.content) ? json.data.content : [];
+            renderCelebrationWidget(mode);
         } catch (e) { }
     }
 
     if (celebrationTabBirthdays && celebrationTabAnniversaries) {
-        celebrationTabBirthdays.addEventListener('click', () => populateCelebrationWidget('birthdays'));
-        celebrationTabAnniversaries.addEventListener('click', () => populateCelebrationWidget('anniversaries'));
+        celebrationTabBirthdays.addEventListener('click', () => {
+            if (state.members.length > 0) {
+                renderCelebrationWidget('birthdays');
+            } else {
+                populateCelebrationWidget('birthdays');
+            }
+        });
+        celebrationTabAnniversaries.addEventListener('click', () => {
+            if (state.members.length > 0) {
+                renderCelebrationWidget('anniversaries');
+            } else {
+                populateCelebrationWidget('anniversaries');
+            }
+        });
     }
 
     // Static page renders for mocks
@@ -2282,11 +2437,17 @@ document.addEventListener('DOMContentLoaded', () => {
         emailLogs: document.getElementById('emailLogsModal')
     };
 
-    function openModal(modalId) {
+    function openModal(modalId, options = {}) {
         const modal = modals[modalId];
         if (modal) {
             modal.style.display = 'flex';
-            refreshDropdowns();
+            if (!options.skipRefresh) {
+                if (modalId === 'addMember') {
+                    refreshDropdowns({ families: true, members: false });
+                } else if (modalId === 'recordDonation') {
+                    refreshDropdowns({ families: false, members: true });
+                }
+            }
         }
     }
 
@@ -2560,7 +2721,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (refreshActivityBtn) {
         refreshActivityBtn.addEventListener('click', () => {
             if (currentActivePage === 'dashboard') {
-                fetchDashboardData();
+                fetchDashboardData(true);
                 showToast('Timeline Refreshed', 'Retrieved recent administrative logs.', 'info');
             }
         });
