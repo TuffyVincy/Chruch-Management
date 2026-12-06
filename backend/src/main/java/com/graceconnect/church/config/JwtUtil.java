@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -116,8 +117,13 @@ public class JwtUtil {
     }
 
     public String generateToken(String username, String role) {
+        return generateToken(username, role, PermissionConstants.getDefaultPermissionsForRole(role));
+    }
+
+    public String generateToken(String username, String role, List<String> permissions) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("role", role);
+        claims.put("permissions", permissions != null ? permissions : List.of());
         return createToken(claims, username);
     }
 

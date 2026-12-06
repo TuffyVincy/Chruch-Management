@@ -1,5 +1,6 @@
 package com.graceconnect.church.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -19,6 +20,7 @@ public class User {
     @Column(name = "email", unique = true, nullable = false)
     private String email;
 
+    @JsonIgnore
     @Column(name = "password", nullable = false)
     private String password;
 
@@ -26,5 +28,12 @@ public class User {
     private String fullName;
 
     @Column(name = "role", nullable = false)
-    private String role; // ADMIN, PASTOR, STAFF
+    private String role; // ADMIN, PASTOR, TREASURER, STAFF, VIEWER
+
+    @Column(name = "permissions", columnDefinition = "TEXT")
+    private String permissions;
+
+    @Builder.Default
+    @Column(name = "active")
+    private Boolean active = true;
 }
