@@ -3,6 +3,7 @@ package com.graceconnect.church.config;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,13 +26,70 @@ public class JwtUtil {
     @Value("${graceconnect.jwt.expirationMs}")
     private long jwtExpirationMs;
 
-    private SecretKey getSigningKey() {
+    private volatile SecretKey signingKey;
+    private volatile JwtParser jwtParser;
+
+    @PostConstruct
+    public void init() {
+        if (jwtSecret != null) {
+            this.signingKey = buildSigningKey();
+            this.jwtParser = Jwts.parser()
+                    .verifyWith(this.signingKey)
+                    .build();
+        }
+    }
+
+    private SecretKey buildSigningKey() {
         byte[] keyBytes = Decoders.BASE64.decode(jwtSecret);
         if (keyBytes.length < 32) {
             // Fallback for raw string if not a valid base64 with appropriate bits
             return Keys.hmacShaKeyFor(jwtSecret.getBytes());
         }
         return Keys.hmacShaKeyFor(keyBytes);
+    }
+
+    private SecretKey getSigningKey() {
+        SecretKey key = this.signingKey;
+        if (key == null) {
+            key = buildSigningKey();
+            this.signingKey = key;
+        }
+        return key;
+    }
+
+    private JwtParser getJwtParser() {
+        JwtParser parser = this.jwtParser;
+        if (parser == null) {
+            parser = Jwts.parser()
+                    .verifyWith(getSigningKey())
+                    .build();
+            this.jwtParser = parser;
+        }
+        return parser;
+    }
+
+    /**
+     * Parses, verifies the HMAC signature, and validates expiration in a single pass.
+     * Returns null when the token is missing, expired, malformed, or fails signature checks.
+     */
+    public Claims extractValidatedClaims(String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        try {
+            return getJwtParser()
+                    .parseSignedClaims(token)
+                    .getPayload();
+        } catch (ExpiredJwtException e) {
+            logger.debug("JWT token is expired: {}", e.getMessage());
+        } catch (MalformedJwtException e) {
+            logger.warn("Invalid JWT token: {}", e.getMessage());
+        } catch (UnsupportedJwtException e) {
+            logger.warn("JWT token is unsupported: {}", e.getMessage());
+        } catch (JwtException | IllegalArgumentException e) {
+            logger.warn("JWT validation failed: {}", e.getMessage());
+        }
+        return null;
     }
 
     public String extractUsername(String token) {
@@ -48,9 +106,7 @@ public class JwtUtil {
     }
 
     private Claims extractAllClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(getSigningKey())
-                .build()
+        return getJwtParser()
                 .parseSignedClaims(token)
                 .getPayload();
     }
@@ -85,8 +141,8 @@ public class JwtUtil {
             logger.error("JWT token is expired: {}", e.getMessage());
         } catch (UnsupportedJwtException e) {
             logger.error("JWT token is unsupported: {}", e.getMessage());
-        } catch (IllegalArgumentException e) {
-            logger.error("JWT claims string is empty: {}", e.getMessage());
+        } catch (JwtException | IllegalArgumentException e) {
+            logger.error("JWT validation error: {}", e.getMessage());
         }
         return false;
     }
