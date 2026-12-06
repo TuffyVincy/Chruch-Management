@@ -57,24 +57,31 @@ public class DataSourceConfig {
                     jdbcUrl += "?" + dbUri.getQuery();
                 }
 
-                HikariConfig config = new HikariConfig();
-                config.setJdbcUrl(jdbcUrl);
-                config.setUsername(username);
-                config.setPassword(password);
-                config.setDriverClassName(driverClassName);
-                config.setMaximumPoolSize(10);
-                return new HikariDataSource(config);
+                return buildHikariDataSource(jdbcUrl, username, password);
             } catch (Exception e) {
                 logger.warn("Failed to parse DATABASE_URL environment variable, falling back to default datasource: {}", e.getMessage());
             }
         }
 
+        return buildHikariDataSource(defaultUrl, defaultUsername, defaultPassword);
+    }
+
+    private HikariDataSource buildHikariDataSource(String jdbcUrl, String username, String password) {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(defaultUrl);
-        config.setUsername(defaultUsername);
-        config.setPassword(defaultPassword);
+        config.setPoolName("GraceConnectHikariPool");
+        config.setJdbcUrl(jdbcUrl);
+        config.setUsername(username);
+        config.setPassword(password);
         config.setDriverClassName(driverClassName);
         config.setMaximumPoolSize(10);
+        config.setMinimumIdle(2);
+        config.setIdleTimeout(300000);
+        config.setMaxLifetime(1200000);
+        config.setKeepaliveTime(180000);
+        config.setConnectionTimeout(15000);
+        config.setValidationTimeout(5000);
+        config.addDataSourceProperty("reWriteBatchedInserts", "true");
+        config.addDataSourceProperty("ApplicationName", "GraceConnectBackend");
         return new HikariDataSource(config);
     }
 }
