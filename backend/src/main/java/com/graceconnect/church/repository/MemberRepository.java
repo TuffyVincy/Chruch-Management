@@ -21,4 +21,7 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
     Page<Member> searchMembers(@Param("query") String query, Pageable pageable);
 
     List<Member> findByFamilyId(Long familyId);
+
+    @Query("SELECT COUNT(m), COALESCE(SUM(CASE WHEN m.dob IS NOT NULL AND MONTH(m.dob) = :month THEN 1 ELSE 0 END), 0) FROM Member m")
+    List<Object[]> getMemberAndBirthdayCounts(@Param("month") int month);
 }

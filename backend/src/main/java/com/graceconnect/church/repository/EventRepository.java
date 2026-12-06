@@ -14,4 +14,5 @@ public interface EventRepository extends JpaRepository<Event, Long> {
     List<Event> findByDateBetween(LocalDate startDate, LocalDate endDate);
     List<Event> findByDateGreaterThanEqualOrderByDateAsc(LocalDate date);
     Page<Event> findByCategoryContainingIgnoreCase(String category, Pageable pageable);
+    long countByDateGreaterThanEqual(LocalDate date);
 }
