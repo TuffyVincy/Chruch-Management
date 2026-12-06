@@ -13,6 +13,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         ? 'http://localhost:8080/api' 
                         : 'https://church-management-backend-hwtc.onrender.com/api');
 
+    const API_CACHE_TTL_MS = 60000;
+    const apiCache = new Map();
+    const inflightRequests = new Map();
+    let apiCacheEpoch = 0;
+    let backendWarmupSent = false;
+
     let state = {
         token: localStorage.getItem('gc_token') || null,
         user: JSON.parse(localStorage.getItem('gc_user')) || null,
@@ -22,6 +28,57 @@ document.addEventListener('DOMContentLoaded', () => {
         transactions: [],
         dashboardData: null
     };
+
+    function invalidateApiCache(endpoint = '') {
+        apiCache.clear();
+        apiCacheEpoch += 1;
+        state.dashboardData = null;
+        if (!endpoint || endpoint.startsWith('/families') || endpoint.startsWith('/members')) {
+            state.families = [];
+            state.members = [];
+        }
+        if (!endpoint || endpoint.startsWith('/events')) {
+            state.events = [];
+        }
+        if (!endpoint || endpoint.startsWith('/accounts')) {
+            state.transactions = [];
+        }
+    }
+
+    function isCacheFresh(endpoint) {
+        if (!apiCache.has(endpoint)) return false;
+        return (Date.now() - apiCache.get(endpoint).timestamp) < API_CACHE_TTL_MS;
+    }
+
+    function warmUpBackend() {
+        if (backendWarmupSent) return;
+        backendWarmupSent = true;
+        fetch(`${API_BASE}/health`, { method: 'GET' }).catch(() => {});
+    }
+
+    function escapeXml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function getInitialsAvatar(name = 'GC', bgHex = '#8b5cf6') {
+        const cleaned = String(name || '').trim();
+        const parts = cleaned ? cleaned.split(/\s+/).filter(Boolean) : [];
+        let rawInitials = 'GC';
+        if (parts.length >= 2) {
+            rawInitials = `${parts[0][0]}${parts[parts.length - 1][0]}`;
+        } else if (parts.length === 1) {
+            rawInitials = parts[0].slice(0, 2);
+        }
+        const initials = escapeXml(rawInitials.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'GC');
+        const safeBg = /^#[0-9a-fA-F]{3,8}$/.test(String(bgHex)) ? bgHex : '#8b5cf6';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><circle cx="50" cy="50" r="50" fill="${safeBg}"/><text x="50" y="53" text-anchor="middle" dominant-baseline="central" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="38" font-weight="600">${initials}</text></svg>`;
+        return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+    }
 
     // DOM Elements
     const loginScreen = document.getElementById('loginScreen');
@@ -86,10 +143,19 @@ document.addEventListener('DOMContentLoaded', () => {
             if (isJwtExpired(state.token)) {
                 state.token = null;
                 state.user = null;
+                apiCache.clear();
+                inflightRequests.clear();
+                apiCacheEpoch += 1;
+                state.families = [];
+                state.members = [];
+                state.events = [];
+                state.transactions = [];
+                state.dashboardData = null;
                 localStorage.removeItem('gc_token');
                 localStorage.removeItem('gc_user');
                 loginScreen.style.display = 'flex';
                 appContainer.style.display = 'none';
+                warmUpBackend();
                 return;
             }
 
@@ -101,17 +167,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 welcomeTitle.textContent = `Welcome, ${state.user.fullName}`;
                 profileName.textContent = state.user.fullName;
                 profileRole.textContent = state.user.role;
-                profileAvatar.src = `https://placehold.co/100/3b82f6/ffffff?text=${state.user.fullName[0]}`;
+                if (profileAvatar) {
+                    profileAvatar.src = getInitialsAvatar(state.user.fullName || state.user.email || 'GC', '#3b82f6');
+                }
             }
 
             // Schedule auto-expiry for remaining token lifetime
             scheduleTokenAutoExpiry(state.token);
 
-            // Initial Dashboard Load
-            switchPage('dashboard');
+            // Initial Dashboard & Sidebar Widget Concurrent Load
+            Promise.allSettled([
+                switchPage('dashboard'),
+                renderCalendar(),
+                populateCelebrationWidget('birthdays')
+            ]);
         } else {
             loginScreen.style.display = 'flex';
             appContainer.style.display = 'none';
+            warmUpBackend();
         }
     }
 
@@ -123,31 +196,84 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    // Handles API requests with auto-logout on 401 Unauthorized
-    async function apiRequest(endpoint, options = {}) {
-        options.headers = getHeaders();
-        try {
-            const response = await fetch(`${API_BASE}${endpoint}`, options);
-            if (response.status === 401 || response.status === 403) {
-                logout(true);
-                showToast('Session Expired', 'Session expired, please login again.', 'warning');
-                throw new Error('Session expired, please login again.');
+    // Handles API requests with 60s GET TTL cache, in-flight dedupe, write invalidation, and 401/403 auto-logout
+    async function apiRequest(endpoint, optionsOrMethod = {}, bodyData = null) {
+        let fetchOptions;
+        if (typeof optionsOrMethod === 'string') {
+            fetchOptions = { method: optionsOrMethod };
+            if (bodyData !== null && bodyData !== undefined) {
+                fetchOptions.body = typeof bodyData === 'string' ? bodyData : JSON.stringify(bodyData);
             }
-            const json = await response.json();
-            if (!response.ok) {
-                throw new Error(json.message || 'Something went wrong');
-            }
-            return json;
-        } catch (error) {
-            showToast('API Error', error.message, 'warning');
-            throw error;
+        } else {
+            fetchOptions = { ...(optionsOrMethod || {}) };
         }
+
+        const forceRefresh = Boolean(fetchOptions.forceRefresh);
+        const skipCache = Boolean(fetchOptions.skipCache);
+        delete fetchOptions.forceRefresh;
+        delete fetchOptions.skipCache;
+
+        fetchOptions.headers = { ...getHeaders(), ...(fetchOptions.headers || {}) };
+        const method = (fetchOptions.method || 'GET').toUpperCase();
+        fetchOptions.method = method;
+
+        if (method === 'GET' && !forceRefresh && !skipCache) {
+            if (isCacheFresh(endpoint)) {
+                return apiCache.get(endpoint).data;
+            }
+            if (inflightRequests.has(endpoint)) {
+                return inflightRequests.get(endpoint);
+            }
+        }
+
+        const requestEpoch = apiCacheEpoch;
+        const runner = (async () => {
+            try {
+                const response = await fetch(`${API_BASE}${endpoint}`, fetchOptions);
+                if (response.status === 401 || response.status === 403) {
+                    logout(true);
+                    showToast('Session Expired', 'Session expired, please login again.', 'warning');
+                    throw new Error('Session expired, please login again.');
+                }
+                const json = await response.json();
+                if (!response.ok) {
+                    throw new Error(json.message || 'Something went wrong');
+                }
+                if (method === 'GET' && !skipCache && requestEpoch === apiCacheEpoch) {
+                    apiCache.set(endpoint, { data: json, timestamp: Date.now() });
+                } else if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+                    invalidateApiCache(endpoint);
+                }
+                return json;
+            } catch (error) {
+                showToast('API Error', error.message, 'warning');
+                throw error;
+            } finally {
+                if (method === 'GET') {
+                    inflightRequests.delete(endpoint);
+                }
+            }
+        })();
+
+        if (method === 'GET' && !forceRefresh && !skipCache) {
+            inflightRequests.set(endpoint, runner);
+        }
+
+        return runner;
     }
 
     function logout(silent = false) {
         if (tokenExpiryTimer) clearTimeout(tokenExpiryTimer);
         state.token = null;
         state.user = null;
+        apiCache.clear();
+        inflightRequests.clear();
+        apiCacheEpoch += 1;
+        state.families = [];
+        state.members = [];
+        state.events = [];
+        state.transactions = [];
+        state.dashboardData = null;
         localStorage.removeItem('gc_token');
         localStorage.removeItem('gc_user');
         if (!silent) {
@@ -291,7 +417,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (pageId === 'dashboard') {
             dashboardView.style.display = 'block';
             subpageViews.forEach(view => view.style.display = 'none');
-            fetchDashboardData();
+            return fetchDashboardData();
         } else {
             dashboardView.style.display = 'none';
             subpageViews.forEach(view => {
@@ -304,14 +430,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const searchVal = document.getElementById('searchInput') ? document.getElementById('searchInput').value.trim() : '';
 
             // Trigger dynamic fetch on subpage switch
-            if (pageId === 'families') fetchFamiliesTab(searchVal);
-            if (pageId === 'events') fetchEventsTab(searchVal);
-            if (pageId === 'accounts') fetchAccountsTab(searchVal);
-            if (pageId === 'birthdays') fetchCelebrationRemindersTab('birthdays', searchVal);
-            if (pageId === 'marriage-anniversaries') fetchCelebrationRemindersTab('anniversaries', searchVal);
+            if (pageId === 'families') return fetchFamiliesTab(searchVal);
+            if (pageId === 'events') return fetchEventsTab(searchVal);
+            if (pageId === 'accounts') return fetchAccountsTab(searchVal);
+            if (pageId === 'birthdays') return fetchCelebrationRemindersTab('birthdays', searchVal);
+            if (pageId === 'marriage-anniversaries') return fetchCelebrationRemindersTab('anniversaries', searchVal);
             if (pageId === 'reminders') renderRemindersTab();
             if (pageId === 'reports') renderReportsTab();
             if (pageId === 'settings') renderSettingsTab();
+            return Promise.resolve();
         }
     }
 
@@ -1819,8 +1946,6 @@ document.addEventListener('DOMContentLoaded', () => {
         celebrationTabAnniversaries.addEventListener('click', () => populateCelebrationWidget('anniversaries'));
     }
 
-    populateCelebrationWidget('birthdays');
-
     // Static page renders for mocks
     function renderRemindersTab() {
         const container = document.getElementById('remindersListContainer');
@@ -2520,7 +2645,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // 10. SYSTEM LAUNCH & INITIALIZATION
     // ==========================================================================
     checkAuth();
-    renderCalendar();
     window.addEventListener('resize', () => {
         if (currentActivePage === 'dashboard' && state.dashboardData) {
             renderDashboardChart(
