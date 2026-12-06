@@ -80,6 +80,51 @@ document.addEventListener('DOMContentLoaded', () => {
         return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
     }
 
+    const LEGACY_AVATAR_HOST = ['placehold', 'co'].join('.');
+
+    function resolveAvatarSrc(profilePhoto, name = 'GC', bgHex = '#8b5cf6') {
+        if (!profilePhoto || typeof profilePhoto !== 'string') {
+            return getInitialsAvatar(name, bgHex);
+        }
+        const trimmed = profilePhoto.trim();
+        if (!trimmed || trimmed.toLowerCase().includes(LEGACY_AVATAR_HOST)) {
+            return getInitialsAvatar(name, bgHex);
+        }
+        return trimmed;
+    }
+
+    function renderSkeletonCards(container, count = 4) {
+        if (!container) return;
+        container.innerHTML = Array.from({ length: count }, () => `
+            <div class="skeleton-card" aria-hidden="true">
+                <div class="skeleton-avatar"></div>
+                <div class="skeleton-lines">
+                    <div class="skeleton-line title"></div>
+                    <div class="skeleton-line medium"></div>
+                    <div class="skeleton-line short"></div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function renderSkeletonWidgetItems(container, count = 3) {
+        if (!container) return;
+        container.innerHTML = Array.from({ length: count }, () => `
+            <div class="skeleton-widget-item" aria-hidden="true">
+                <div class="skeleton-avatar sm"></div>
+                <div class="skeleton-lines">
+                    <div class="skeleton-line medium"></div>
+                    <div class="skeleton-line short"></div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function renderSkeletonCalendar(container) {
+        if (!container) return;
+        container.innerHTML = '<div class="skeleton skeleton-calendar-box" aria-hidden="true"></div>';
+    }
+
     // DOM Elements
     const loginScreen = document.getElementById('loginScreen');
     const appContainer = document.querySelector('.app-container');
@@ -595,6 +640,18 @@ document.addEventListener('DOMContentLoaded', () => {
     // Fetch Dashboard Stats, Charts, and Timelines concurrently with Upcoming Services
     async function fetchDashboardData(forceRefresh = false) {
         try {
+            const timelineContainer = document.getElementById('timelineContainer');
+            if (timelineContainer && (forceRefresh || (!state.dashboardData && !isCacheFresh('/dashboard/summary')))) {
+                timelineContainer.innerHTML = Array.from({ length: 4 }, () => `
+                    <div class="skeleton-timeline-item" aria-hidden="true">
+                        <div class="skeleton-avatar sm"></div>
+                        <div class="skeleton-lines">
+                            <div class="skeleton-line medium"></div>
+                            <div class="skeleton-line short"></div>
+                        </div>
+                    </div>
+                `).join('');
+            }
             const reqOpts = forceRefresh ? { forceRefresh: true } : {};
             const [json] = await Promise.all([
                 apiRequest('/dashboard/summary', reqOpts),
@@ -657,7 +714,6 @@ document.addEventListener('DOMContentLoaded', () => {
             );
 
             // Populate timeline
-            const timelineContainer = document.getElementById('timelineContainer');
             if (timelineContainer && state.dashboardData.recentActivities) {
                 if (state.dashboardData.recentActivities.length === 0) {
                     timelineContainer.innerHTML = '<p style="padding: 16px; color: var(--text-light); font-size: 13px;">No recent congregation activities recorded yet.</p>';
@@ -690,6 +746,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         } catch (e) {
             console.error('Dashboard data fetch error', e);
+            const timelineContainer = document.getElementById('timelineContainer');
+            if (timelineContainer && timelineContainer.querySelector('.skeleton-timeline-item')) {
+                timelineContainer.innerHTML = '<p style="padding: 16px; color: var(--primary-rose); font-size: 13px;">Unable to load congregation activities.</p>';
+            }
         }
     }
 
@@ -697,6 +757,9 @@ document.addEventListener('DOMContentLoaded', () => {
     async function fetchUpcomingServicesWidget(forceRefresh = false) {
         const widgetContainer = document.getElementById('upcomingFunctionsWidgetList');
         if (!widgetContainer) return;
+        if (forceRefresh || !isCacheFresh('/events/upcoming')) {
+            renderSkeletonWidgetItems(widgetContainer, 3);
+        }
         try {
             const reqOpts = forceRefresh ? { forceRefresh: true } : {};
             const json = await apiRequest('/events/upcoming', reqOpts);
@@ -744,11 +807,14 @@ document.addEventListener('DOMContentLoaded', () => {
     async function fetchFamiliesTab(search = '') {
         const container = document.getElementById('familiesListContainer');
         if (!container) return;
+        const trimmedSearch = (search || '').trim();
+        const familiesEndpoint = trimmedSearch
+            ? `/families?size=200&sortBy=name&sortDir=asc&search=${encodeURIComponent(trimmedSearch)}`
+            : '/families?size=200&sortBy=name&sortDir=asc';
+        if (!isCacheFresh(familiesEndpoint)) {
+            renderSkeletonCards(container, 4);
+        }
         try {
-            const trimmedSearch = (search || '').trim();
-            const familiesEndpoint = trimmedSearch
-                ? `/families?size=200&sortBy=name&sortDir=asc&search=${encodeURIComponent(trimmedSearch)}`
-                : '/families?size=200&sortBy=name&sortDir=asc';
             const json = await apiRequest(familiesEndpoint);
             const families = (json.data && json.data.content) ? json.data.content : [];
             if (!trimmedSearch) {
@@ -771,16 +837,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 const membersListHtml = count > 0 
                     ? `<div class="family-members-collapse" id="fam-members-${fam.id}" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed rgba(0,0,0,0.08); flex-direction: column; gap: 8px;">
-                        ${fam.members.map(m => `
+                        ${fam.members.map(m => {
+                            const memberFullName = `${m.firstName || ''} ${m.lastName || ''}`.trim() || 'Member';
+                            const fallbackAvatar = getInitialsAvatar(memberFullName, '#8b5cf6').replace(/'/g, '%27');
+                            const avatarSrc = escapeXml(resolveAvatarSrc(m.profilePhoto, memberFullName, '#8b5cf6'));
+                            return `
                             <div class="family-member-item" style="display: flex; align-items: center; gap: 10px; padding: 6px 8px; background: rgba(255,255,255,0.5); border-radius: 8px; border: 1px solid rgba(0,0,0,0.03);">
-                                <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'" style="width: 28px; height: 28px; border-radius: 50%; object-fit: cover;">
+                                <img src="${avatarSrc}" alt="${escapeXml(m.firstName || 'Member')}" width="28" height="28" decoding="async" onerror="this.onerror=null;this.src='${fallbackAvatar}'" style="width: 28px; height: 28px; border-radius: 50%; object-fit: cover;">
                                 <div style="display: flex; flex-direction: column; flex-grow: 1;">
                                     <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">${m.firstName} ${m.lastName}</span>
                                     <span style="font-size: 10px; color: var(--text-light);">${m.gender} • DOB: ${m.dob} • ${m.baptismStatus}</span>
                                 </div>
                                 <button class="subpage-btn" style="padding: 2px 6px; font-size: 10px; background: rgba(244, 63, 94, 0.05); color: var(--primary-rose); border: 1px solid rgba(244, 63, 94, 0.1);" onclick="event.stopPropagation(); removeMemberFromFamily('${m.id}', '${fam.id}')"><i class="ri-user-minus-line"></i> Remove</button>
                             </div>
-                        `).join('')}
+                        `; }).join('')}
                        </div>`
                     : `<p style="font-size: 11px; color: var(--text-light); margin-top: 8px; font-style: italic;">No members registered yet.</p>`;
 
@@ -909,9 +979,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const calContainer = document.getElementById('eventsCalendarContainer');
         if (!container || !calContainer) return;
 
+        const eventsEndpoint = '/events?size=200&sortBy=date&sortDir=asc';
+        if (forceRefresh || !isCacheFresh(eventsEndpoint)) {
+            renderSkeletonCards(container, 4);
+            renderSkeletonCalendar(calContainer);
+        }
+
         try {
             const reqOpts = forceRefresh ? { forceRefresh: true } : {};
-            const json = await apiRequest('/events?size=200&sortBy=date&sortDir=asc', reqOpts);
+            const json = await apiRequest(eventsEndpoint, reqOpts);
             state.events = (json.data && json.data.content) ? json.data.content : [];
             renderEventsViews(search);
         } catch (e) {
@@ -1238,8 +1314,12 @@ document.addEventListener('DOMContentLoaded', () => {
     async function fetchAccountsTab(search = '') {
         const container = document.getElementById('accountsListContainer');
         if (!container) return;
+        const accountsEndpoint = '/accounts?size=500&sortBy=date&sortDir=desc';
+        if (!isCacheFresh(accountsEndpoint)) {
+            renderSkeletonCards(container, 4);
+        }
         try {
-            const json = await apiRequest('/accounts?size=500&sortBy=date&sortDir=desc');
+            const json = await apiRequest(accountsEndpoint);
             state.transactions = json.data.content || [];
             populateFundFilterDropdown(state.transactions);
             if (search) ledgerFilterState.search = search;
@@ -1848,10 +1928,14 @@ document.addEventListener('DOMContentLoaded', () => {
                            <i class="ri-mail-send-line"></i> Email Blessing
                        </button>`;
 
+                const memberFullName = `${m.firstName || ''} ${m.lastName || ''}`.trim() || 'Member';
+                const fallbackAvatar = getInitialsAvatar(memberFullName, '#8b5cf6').replace(/'/g, '%27');
+                const avatarSrc = escapeXml(resolveAvatarSrc(m.profilePhoto, memberFullName, '#8b5cf6'));
+
                 return `
                     <div class="records-card">
                         <div class="record-avatar">
-                            <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
+                            <img src="${avatarSrc}" alt="${escapeXml(m.firstName || 'Member')}" width="48" height="48" decoding="async" onerror="this.onerror=null;this.src='${fallbackAvatar}'">
                         </div>
                         <div class="record-info" style="flex:1;">
                             <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -1941,16 +2025,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const targetContainer = type === 'birthdays' ? bdayContainer : annContainer;
         if (!targetContainer) return;
 
+        const membersEndpoint = '/members?size=300';
         try {
-            if (!forceRefresh && state.members.length > 0 && isCacheFresh('/members?size=300')) {
+            if (!forceRefresh && state.members.length > 0 && isCacheFresh(membersEndpoint)) {
                 renderCelebrationRemindersTab(type, search);
                 return;
             }
+            if (forceRefresh || !isCacheFresh(membersEndpoint)) {
+                renderSkeletonCards(targetContainer, 4);
+            }
             const reqOpts = forceRefresh ? { forceRefresh: true } : {};
-            const json = await apiRequest('/members?size=300', reqOpts);
+            const json = await apiRequest(membersEndpoint, reqOpts);
             state.members = (json.data && json.data.content) ? json.data.content : [];
             renderCelebrationRemindersTab(type, search);
-        } catch (e) { }
+        } catch (e) {
+            targetContainer.innerHTML = `<p style="padding: 24px; color: var(--primary-rose);">Unable to load celebration records.</p>`;
+        }
     }
 
     // Birthday and Anniversary filter button triggers (instant in-memory filter when loaded)
@@ -2015,11 +2105,14 @@ document.addEventListener('DOMContentLoaded', () => {
             celebrationList.innerHTML = bdays.slice(0, 5).map(m => {
                 const dobParts = m.dob.split('-');
                 const isToday = parseInt(dobParts[1], 10) === curMonth && parseInt(dobParts[2], 10) === curDay;
+                const memberFullName = `${m.firstName || ''} ${m.lastName || ''}`.trim() || 'Member';
+                const fallbackAvatar = getInitialsAvatar(memberFullName, '#8b5cf6').replace(/'/g, '%27');
+                const avatarSrc = escapeXml(resolveAvatarSrc(m.profilePhoto, memberFullName, '#8b5cf6'));
 
                 return `
                     <div class="reminder-item">
                         <div class="reminder-avatar">
-                            <img src="${m.profilePhoto}" alt="${m.firstName}" onerror="this.src='https://placehold.co/100/8b5cf6/ffffff?text=${m.firstName[0]}'">
+                            <img src="${avatarSrc}" alt="${escapeXml(m.firstName || 'Member')}" width="32" height="32" decoding="async" onerror="this.onerror=null;this.src='${fallbackAvatar}'">
                         </div>
                         <div class="reminder-details" style="flex:1;">
                             <span class="reminder-name">${m.firstName} ${m.lastName}</span>
@@ -2070,18 +2163,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function populateCelebrationWidget(mode, forceRefresh = false) {
         if (!celebrationList) return;
-        if (!forceRefresh && state.members.length > 0 && isCacheFresh('/members?size=300')) {
+        const membersEndpoint = '/members?size=300';
+        if (!forceRefresh && state.members.length > 0 && isCacheFresh(membersEndpoint)) {
             renderCelebrationWidget(mode);
             return;
         }
-        celebrationList.innerHTML = '';
+        if (forceRefresh || (state.members.length === 0 && !isCacheFresh(membersEndpoint)) || !isCacheFresh(membersEndpoint)) {
+            renderSkeletonWidgetItems(celebrationList, 3);
+        }
 
         try {
             const reqOpts = forceRefresh ? { forceRefresh: true } : {};
-            const json = await apiRequest('/members?size=300', reqOpts);
+            const json = await apiRequest(membersEndpoint, reqOpts);
             state.members = (json.data && json.data.content) ? json.data.content : [];
             renderCelebrationWidget(mode);
-        } catch (e) { }
+        } catch (e) {
+            celebrationList.innerHTML = '<p style="padding: 12px; font-size: 12px; color: var(--text-light); text-align: center;">Unable to load celebrations.</p>';
+        }
     }
 
     if (celebrationTabBirthdays && celebrationTabAnniversaries) {
@@ -2189,6 +2287,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Support High-DPI screens
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0) return;
         canvas.width = rect.width * dpr;
         canvas.height = 200 * dpr;
         ctx.scale(dpr, dpr);
@@ -2541,7 +2640,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const famMemberMarriageStatus = document.getElementById('famMemberMarriageStatus').value;
                     const famMemberBaptismStatus = document.getElementById('famMemberBaptismStatus').value;
                     
-                    const profilePhoto = `https://placehold.co/150/8b5cf6/ffffff?text=${famMemberFirstName[0]}`;
+                    const profilePhoto = getInitialsAvatar(`${famMemberFirstName} ${famMemberLastName}`, '#8b5cf6');
 
                     await apiRequest('/members', {
                         method: 'POST',
@@ -2587,8 +2686,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const dob = document.getElementById('memberDob').value;
             const gender = document.getElementById('memberGender').value;
 
-            // Generate a modern unsplash mock profile picture
-            const profilePhoto = `https://placehold.co/150/8b5cf6/ffffff?text=${firstName[0]}`;
+            // Generate instant zero-network SVG initials profile picture
+            const profilePhoto = getInitialsAvatar(`${firstName} ${lastName}`, '#8b5cf6');
 
             try {
                 await apiRequest('/members', {
@@ -2806,13 +2905,25 @@ document.addEventListener('DOMContentLoaded', () => {
     // 10. SYSTEM LAUNCH & INITIALIZATION
     // ==========================================================================
     checkAuth();
+    let resizeDebounceTimer = null;
+    let resizeRafId = null;
     window.addEventListener('resize', () => {
-        if (currentActivePage === 'dashboard' && state.dashboardData) {
-            renderDashboardChart(
-                state.dashboardData.chartMonths,
-                state.dashboardData.incomeChartData,
-                state.dashboardData.expenseChartData
-            );
+        if (resizeDebounceTimer) clearTimeout(resizeDebounceTimer);
+        if (resizeRafId) {
+            cancelAnimationFrame(resizeRafId);
+            resizeRafId = null;
         }
+        resizeDebounceTimer = setTimeout(() => {
+            resizeRafId = requestAnimationFrame(() => {
+                resizeRafId = null;
+                if (currentActivePage === 'dashboard' && state.dashboardData) {
+                    renderDashboardChart(
+                        state.dashboardData.chartMonths,
+                        state.dashboardData.incomeChartData,
+                        state.dashboardData.expenseChartData
+                    );
+                }
+            });
+        }, 150);
     });
 });
